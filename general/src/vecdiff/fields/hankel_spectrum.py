@@ -1,5 +1,7 @@
 """A homogeneous-region field held as Hankel spectra per azimuthal order."""
 
+import functools
+
 import numpy as np
 
 from vecdiff._backend import bd, to_numpy
@@ -13,16 +15,34 @@ from vecdiff.fourier.polar import hankel_sum
 from vecdiff.media.medium import Z0
 from vecdiff.sampling import PolarGrid
 
-# Spectral panels: 64 nodes integrate exp(i w s) on [-1, 1] to 1e-13 for w <= 85.
-_SPECTRAL_NODES, _SPECTRAL_PHASE = 64, 80.0
+# Nodes of a spectral panel.
+_SPECTRAL_NODES = 64
+# The precision of the sums unless a tolerance is asked for.
+PRECISION = 1e-13
+
+
+@functools.cache
+def resolved_phase(count, tolerance):
+    """The w up to which ``count`` Gauss nodes integrate exp(i w s) on [-1, 1]
+    to ``tolerance``, less five per cent: 1.31 per node at 1e-13, 1.56 at 1e-6."""
+    x, weights = np.polynomial.legendre.leggauss(count)
+    w = np.linspace(0.5, 2.2 * count, 2048)
+    error = np.abs(np.cos(np.outer(w, x)) @ weights - 2 * np.sin(w) / w)
+    beyond = np.flatnonzero(error > 2 * max(tolerance, PRECISION))
+    return 0.95 * float(w[beyond[0]] if len(beyond) else w[-1])
 
 
 def composite_legendre(lo, hi, panel, count):
     """Gauss-Legendre nodes and weights on [lo, hi] in panels of width ``panel``."""
-    x, w = np.polynomial.legendre.leggauss(count)
     edges = np.arange(lo, hi + panel, panel)
     edges[-1] = hi
-    edges = np.unique(edges)
+
+    return panel_legendre(np.unique(edges), count)
+
+
+def panel_legendre(edges, count):
+    """Gauss-Legendre nodes and weights on the panels between ``edges``."""
+    x, w = np.polynomial.legendre.leggauss(count)
     half = np.diff(edges)[:, None] / 2
     middle = (edges[:-1, None] + edges[1:, None]) / 2
 
@@ -63,6 +83,8 @@ def hankel_options(method, tolerance, chunk_size, threads):
         options["tolerance"] = float(tolerance)
     if chunk_size is not None:
         options["chunk_size"] = chunk_size
+    if threads is not None:
+        options["threads"] = int(threads)
 
     return options
 
@@ -77,13 +99,25 @@ class HankelSpectrum(Spectrum):
     depth and radius asked, and reused for any request it resolves. Its
     chart is the polar grid of that quadrature, on azimuths that resolve
     every order it holds. ``direction`` is the sign of k_z along the normal:
-    -1 travels back, as a reflection. The sums are Hankel sums: ``tolerance`` and
-    ``chunk_size`` are theirs (None: 1e-13 and 1024), and their transforms
-    run on one thread each, whatever ``threads`` says.
+    -1 travels back, as a reflection. ``band`` is the largest sine of the
+    plane waves that hold the field (1: every propagating one) and
+    ``precision`` the relative error of its spectrum. The sums are Hankel
+    sums: ``tolerance``, ``chunk_size`` and ``threads`` are theirs (None:
+    ``precision``, 1024 and one).
     """
 
     def __init__(
-        self, frame, region, wavelength0, radius, weights, harmonics, direction=1
+        self,
+        frame,
+        region,
+        wavelength0,
+        radius,
+        weights,
+        harmonics,
+        direction=1,
+        *,
+        band=1.0,
+        precision=PRECISION,
     ):
         from vecdiff.media.absorption import SPECTRUM, require_transparent
 
@@ -93,6 +127,7 @@ class HankelSpectrum(Spectrum):
         self.radius, self.weights, self.carried = radius, weights, harmonics
         self.wavenumber = 2 * np.pi * region.material.n / self.wavelength0
         self.extent = float(bd.max(radius))
+        self.band, self.precision = float(band), float(precision)
         self.grid = PolarGrid(radius, azimuths(harmonics), frame, weights)
         self._cache = None
 
@@ -120,6 +155,8 @@ class HankelSpectrum(Spectrum):
             self.weights,
             self.carried,
             self.direction,
+            band=self.band,
+            precision=self.precision,
         )
         clone._cache = self._cache
 
@@ -129,18 +166,21 @@ class HankelSpectrum(Spectrum):
         """Polar nodes theta, weights and the order m + 1, m - 1 Hankel spectra.
 
         The panels resolve exp(i (kappa rho' + k_z z)) J(kappa r) for
-        rho' <= extent, r <= reach and |z| <= depth.
+        rho' <= extent, r <= reach and |z| <= depth, up to the band.
         """
         k = self.wavenumber
-        bound = k * np.hypot(self.extent + reach, depth)
-        panels = max(1, int(np.ceil(bound * (np.pi / 2) / (2 * _SPECTRAL_PHASE))))
+        top = np.arcsin(min(self.band, 1.0))
+        # The phase's largest slope over theta in [0, top].
+        across = self.extent + reach
+        steepest = min(top, np.arctan2(depth, across))
+        bound = k * (across * np.cos(steepest) + depth * np.sin(steepest))
+        phase = 2 * resolved_phase(_SPECTRAL_NODES, self.precision)
+        panels = max(1, int(np.ceil(bound * top / phase)))
 
         if self._cache is not None and self._cache[0] >= panels:
             return self._cache[1]
 
-        theta, w = composite_legendre(
-            0.0, np.pi / 2, np.pi / 2 / panels, _SPECTRAL_NODES
-        )
+        theta, w = composite_legendre(0.0, top, top / panels, _SPECTRAL_NODES)
         theta, w = bd.asarray(theta), bd.asarray(w)
         kappa = k * bd.sin(theta)
         measure = self.radius * self.weights
@@ -150,13 +190,32 @@ class HankelSpectrum(Spectrum):
             columns += [measure * plus, measure * minus]
             orders += [m + 1, m - 1]
 
-        H = hankel_sum(bd.stack(columns, -1), self.radius, kappa, order=orders)
+        H = hankel_sum(
+            bd.stack(columns, -1),
+            self.radius,
+            kappa,
+            order=orders,
+            tolerance=self.precision,
+        )
         result = (theta, w, kappa, H[:, 0::2], H[:, 1::2])
         self._cache = (panels, result)
 
         return result
 
-    def harmonics(self, plane, radii):
+    def light_radius(self, plane, limit, share):
+        """A radius of ``plane`` beyond which at most ``share`` of the field lies.
+
+        The plane waves of the band carry the light no further out than its
+        steepest one does from the edge of the chart. A field that fills the
+        light circle is cut there, and spreads anywhere.
+        """
+        if self.band >= 1:
+            return limit
+        depth = abs(float((plane.origin - self.frame.origin) @ self.frame.normal))
+        slope = self.band / np.sqrt(1 - self.band**2)
+        return min(limit, self.extent + depth * slope)
+
+    def harmonics(self, plane, radii, *, tolerance=None):
         """{m: (E_rho, E_phi, E_z)} at radii on a plane across the axis, and |E|² on it.
 
         The plane shares the frame's axes. Its power follows from Parseval,
@@ -177,7 +236,13 @@ class HankelSpectrum(Spectrum):
         columns = [flat * phase * plus, flat * phase * minus]
         columns.append(0.5j * self.direction * steep * phase * (plus - minus))
         bessel = [m + 1 for m in orders] + [m - 1 for m in orders] + orders
-        S = hankel_sum(bd.concatenate(columns, -1), kappa, radii, order=bessel)
+        S = hankel_sum(
+            bd.concatenate(columns, -1),
+            kappa,
+            radii,
+            order=bessel,
+            tolerance=self.precision if tolerance is None else tolerance,
+        )
         count = len(orders)
         result = {}
         for index, m in enumerate(orders):
@@ -250,6 +315,7 @@ class HankelSpectrum(Spectrum):
         self, grid, *, method="auto", tolerance=None, chunk_size=None, threads=None
     ):
         """E on any grid."""
+        tolerance = self.precision if tolerance is None else tolerance
         options = hankel_options(method, tolerance, chunk_size, threads)
         values = self._sums(bd.asarray(grid.points).reshape(-1, 3), False, options)[0]
 
@@ -259,6 +325,7 @@ class HankelSpectrum(Spectrum):
         self, grid, *, method="auto", tolerance=None, chunk_size=None, threads=None
     ):
         """SI E and H on any grid; method "direct" sums the Hankel integrals densely."""
+        tolerance = self.precision if tolerance is None else tolerance
         options = hankel_options(method, tolerance, chunk_size, threads)
         E, H = self._sums(bd.asarray(grid.points).reshape(-1, 3), True, options)
 

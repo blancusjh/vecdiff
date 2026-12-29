@@ -36,6 +36,7 @@ exact for a plane wave on a plane interface and the identity for index-matched
 media, not a solution of the curved-boundary Maxwell problem.
 """
 
+from copy import copy
 from dataclasses import dataclass, fields
 
 import numpy as np
@@ -257,6 +258,12 @@ class InterfaceMap:
     def family(self):
         """The label lattice's map for a refracted family, None for a carrier."""
         return self.carrier if isinstance(self.carrier, RefractedRays) else None
+
+    def carried_by(self, carrier):
+        """The same map for other incoming rays."""
+        clone = copy(self)
+        clone.carrier = carrier
+        return clone
 
     def forward(self, xy):
         """RayMap of the rays labelled xy (..., 2): plane points for a carrier."""
@@ -685,16 +692,33 @@ class RefractedRays:
         """Points on the plane z = offset of ``frame``, directions, (3, 2) label
         derivatives of both, and which rays live, in that frame's local axes."""
         r = self.previous.forward(labels)
+        p, s, dp, ds, alive = self._carry(
+            r.surface_point,
+            r.transmitted,
+            r.surface_derivative,
+            r.transmitted_derivative,
+            frame,
+            offset,
+        )
+
+        return p, s, dp, ds, r.valid & alive
+
+    def _carry(self, q, s, dq, ds, frame, offset):
+        """Rays from points q, local to the surface they left, on to a plane.
+
+        Points, directions and their label derivatives in the axes of
+        ``frame`` where the rays cross z = offset, and which rays get there.
+        """
         old = self.previous.surface.frame
         turn = old.basis.T @ frame.basis
-        q = (old.origin + r.surface_point @ old.basis.T - frame.origin) @ frame.basis
-        s = r.transmitted @ turn
-        dq = bd.einsum("nil,ij->njl", r.surface_derivative, turn)
-        ds = bd.einsum("nil,ij->njl", r.transmitted_derivative, turn)
+        q = (old.origin + q @ old.basis.T - frame.origin) @ frame.basis
+        s = s @ turn
+        dq = bd.einsum("nil,ij->njl", dq, turn)
+        ds = bd.einsum("nil,ij->njl", ds, turn)
         leg = (offset - q[:, 2]) / s[:, 2]
         p = q + leg[:, None] * s
         moved = dq + leg[:, None, None] * ds
         dp = moved - s[:, :, None] * (moved[:, 2:3, :] / s[:, 2, None, None])
-        alive = r.valid & (s[:, 2] > 1e-12) & bd.isfinite(p).all(axis=-1)
+        alive = (s[:, 2] > 1e-12) & bd.isfinite(p).all(axis=-1)
 
         return p, s, dp, ds, alive

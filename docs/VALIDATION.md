@@ -39,6 +39,7 @@ the archived prototype's numbers and keeps its pins.
 | Caustic index through a focus inside the leg | `test_caustic_phase.py` | a focal line turns the field by a quarter wave, a point focus inverts it; folds refused |
 | Reflection legs | `test_reflection.py` | each plane wave's boundary-value problem to 1e-13; focused beams; Debye terms 0 and 2 of a sphere |
 | Meridian leg | `test_axisymmetric_eikonal.py` | the lattice leg on the same input; `MieSphere` first entry |
+| Meridian's tolerance, rays and memory | `test_meridian_cost.py`; `validation/meridian_cost.py` measures seconds and gigabytes | the strictest tolerance; rays traced through every surface; counts of rays, transform points and bytes |
 | Lattice leg, cylinder and oval | `test_cylinder_and_oval.py` | `InfiniteCylinder` first entry; the archive's general code |
 | Sequences | `test_eikonal_sequences.py` | `LayeredSphere` first entry through two surfaces |
 | Paths: stops, mirrors, folds, ghosts, a closed ball, a Cassegrain | `test_paths.py` | equivalent hard pupils, image beams, plane-wave sums, Debye terms 0 and 2 |
