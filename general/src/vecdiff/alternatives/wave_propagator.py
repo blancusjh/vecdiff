@@ -118,7 +118,8 @@ class WavePropagator:
     ``max_sine`` is the band of plane waves the surface transport keeps and
     ``transport_tolerance`` the tolerance of its kernel and inverse. A curved
     mirror turns light by twice its slope: ``radiated_power_fraction`` of each
-    report falls below one where the light that leaves exceeds that band.
+    report falls below one where the light that leaves exceeds that band; the
+    missing share of amplitude is the square root of what it lacks.
 
     It is the check on ``propagation.Propagator``, not the method: it takes a
     sampled field or a PlaneSpectrum, whose lattice it transports, and returns

@@ -631,10 +631,20 @@ surface again from the same side reuses its transport.
 - A mirror turns light by twice its slope. What travels more steeply than
   `max_sine` is not in the spectrum; `radiated_power_fraction` of each report
   (the power of the radiated spectrum over the flux of the surface trace)
-  then falls below one.
+  then falls below one. It is a power: the share of amplitude missing is
+  sqrt(1 - fraction), so 0.99999 already means 0.3 %. Raise `max_sine` (to
+  0.98) and `angular_limit` (to 0.7) when light leaves steeply. At R = 20 λ,
+  relative to the converged result, the default band left 0.12 % on the
+  reflection of an ellipsoid (conic −1/n²) and 2.2 % on a plane-hyperboloid
+  lens crossed with one internal reflection; with the wider band both were
+  converged to 4e-5 or better.
 - The chart must hold the beam: the light its rim cuts off radiates from the
   rim. On a sphere of 40 λ, a Gaussian cut at a relative amplitude of 7e-5
   left an error of 0.44 %, against 0.0029 % for a narrower beam held whole.
+- More angular nodes are not always better: beyond the critical angle of
+  steep, unlit parts of the chart the response is not smooth, and on the
+  plane-hyperboloid lens 30 nodes moved the result by 0.6 % where 12 and 18
+  agreed to 2e-4.
 - `reflection_amplitudes(cosine, n1, n2)` in `alternatives/_fresnel.py` is
   the one place a reflecting boundary enters.
 
