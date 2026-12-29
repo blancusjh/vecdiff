@@ -15,7 +15,12 @@ import numpy as np
 import vecdiff as vd
 from scipy.fft import next_fast_len
 
-from vecdiff_validation.revolution import harmonics, relative, solve_path
+from vecdiff_validation.revolution import (
+    harmonics,
+    relative,
+    solve_body,
+    solve_path,
+)
 
 AIR = vd.media.HomogeneousRegion("air", vd.media.Dielectric(1.0))
 GLASS = vd.media.HomogeneousRegion("glass", vd.media.Dielectric(1.5))
@@ -313,3 +318,76 @@ def compare_freeform(R, *, halfwidth=0.85, spacing=0.42, **eikonal_options):
         E=error(a.electric.values, b.electric.values),
         H=error(a.magnetic, b.magnetic),
     )
+
+
+# The hyperboloid with next to no cylindrical wall at a rim of 0.6 R, against
+# "plane-hyperboloid", whose wall is 0.24 R long.
+THIN = Lens(None, (-1, -2.25, ()), 0.24)
+
+
+def compare_edges(
+    name, R, waist, routes=("spectral", "eikonal"), *, rim=0.6, distances=(2, 8)
+):
+    """A lens that ends at radius ``rim * R``, against its whole closed body.
+
+    The lens (of LENSES, or "thin hyperboloid") sits in water (index 1.33), so that its internal
+    reflections, which the body's total field holds and the path does not, stay
+    near 0.4 % of the light. The routes' field is the path through faces with an
+    edge, plus the light that passes beside the lens: the incident light less
+    that carried through a Stop as wide as the lens. ``no_edge`` leaves the rim
+    out of the path. ``distances`` behind the lens are in units of R. The
+    body's edges are rounded; ``fillet`` is the change when their radius goes
+    from 1/2 to 1/4 wavelength.
+    """
+    water, radius = 1.33, rim * R
+    lens = THIN if name == "thin hyperboloid" else LENSES[name]
+    faces = lens.surfaces(R)
+    light = beam(R, waist, outside=water)
+    path = vd.system.OpticalSystem
+    bodies = [solve_body(light, *faces, radius, GLASS, fillet=f) for f in (0.5, 0.25)]
+    depth = float(faces[0].points(np.array([[radius, 0.0]]))[0, 2])
+    stop = path(vd.system.Stop(radius, z=depth), medium=medium(water))
+    through = vd.propagation.Propagator(stop)(light)
+    whole = vd.propagation.Propagator(path(refractions(faces, 1.5, water)))(light)
+    edged = path(refractions(faces, 1.5, water, edge=radius))
+    solutions, refused = {}, {}
+    for route in routes:
+        try:
+            if route == "eikonal":
+                solutions[route] = vd.propagation.Propagator(edged)(light)
+            else:
+                solutions[route] = vd.alternatives.WavePropagator(edged)(
+                    sampled(light, lattice(R, 1.6, 0.42))
+                )
+        except ValueError as refusal:
+            refused[route] = str(refusal)
+    count = int(np.ceil(0.9 * R / 0.25))
+    rho = (np.arange(count) + 0.5) * 0.9 * R / count
+    row = dict(
+        lens=name,
+        R=R,
+        waist=waist,
+        rim=rim,
+        rim_amplitude=float(np.exp(-((rim / waist) ** 2))),
+        residual=[body.residual for body in bodies],
+        refused=refused,
+        planes=[],
+    )
+    for distance in distances:
+        z = np.full(count, (lens.thickness + distance) * R)
+        incident = harmonics(light, rho, z, 1)
+        rounder, target = (body.harmonics(rho, z) + incident for body in bodies)
+        beside = incident - harmonics(through.spectrum, rho, z, 1)
+
+        def error(field, target=target):
+            return relative(field, target, rho)[0]
+
+        plane = dict(
+            distance=distance,
+            fillet=error(rounder),
+            no_edge=error(harmonics(whole.spectrum, rho, z, 1)),
+        )
+        for route, solution in solutions.items():
+            plane[route] = error(harmonics(solution.spectrum, rho, z, 1) + beside)
+        row["planes"].append(plane)
+    return row

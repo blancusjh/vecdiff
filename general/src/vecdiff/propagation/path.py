@@ -79,7 +79,14 @@ def entry(view, point, direction):
         _, gradient, _ = view.implicit(p + leg * s)
         normal = to_numpy(gradient)[0]
     else:
-        leg = float(to_numpy(InterfaceMap(view, _Line(), 1.0, 1.0)._intersect(p, s))[0])
+        # From far upstream a tilted line can converge to a distant crossing of
+        # an open graph (the far flank of a paraboloid): look first from the
+        # line's closest point to the vertex.
+        intersect = InterfaceMap(view, _Line(), 1.0, 1.0)._intersect
+        near = -float(to_numpy(bd.sum(p * s)))
+        leg = near + float(to_numpy(intersect(p + near * s, s))[0])
+        if not leg > 0:
+            leg = float(to_numpy(intersect(p, s))[0])
         if not np.isfinite(leg):
             return np.nan, None
         q = to_numpy(p + leg * s)[0]

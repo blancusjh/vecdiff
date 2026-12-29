@@ -591,3 +591,15 @@ def test_a_focal_plane_is_sampled_where_the_rays_arrive_without_a_window():
     intensity = -host(reflected.irradiance())
     peak = np.unravel_index(np.argmax(intensity), intensity.shape)
     assert np.hypot(*(host(report.grid.points)[peak][:2])) < 0.5
+
+
+def test_a_tilted_ray_meets_a_paraboloid_near_its_vertex():
+    # The line also crosses the paraboloid's far flank, hundreds of
+    # wavelengths away, where the next surface is no longer ahead of it.
+    from vecdiff.propagation.path import entry
+
+    surface = o.surfaces.EvenAsphere(1 / 20, -1.0, (0.1 / 20**3,))
+    direction = np.array([np.sin(np.radians(10)), 0, np.cos(np.radians(10))])
+    for start in (4.0, 400.0, 4000.0):
+        leg, _ = entry(surface, -start * direction, direction)
+        np.testing.assert_allclose(leg, start, atol=1e-9 * start)

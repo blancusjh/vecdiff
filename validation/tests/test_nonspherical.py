@@ -8,9 +8,11 @@ from vecdiff.system import Reflection
 from vecdiff_validation.nonspherical import (
     AIR,
     GLASS,
+    INDICES,
     LENSES,
     beam,
     compare,
+    compare_edges,
     compare_freeform,
     disc,
     internal_reflections,
@@ -21,6 +23,7 @@ from vecdiff_validation.revolution import (
     harmonics,
     relative,
     ring_fields,
+    solve_body,
     solve_path,
 )
 
@@ -85,6 +88,32 @@ def test_reference_converges_on_an_asphere():
     assert max(relative(coarse, fine, rho)) < 1e-5
 
 
+def test_reference_carries_oblique_light():
+    faces = LENSES["ball"].surfaces(10.0)
+    light = beam(10.0, 0.2, np.radians(10))
+    mie = MieSphere(light, vd.volumes.SphereVolume([0, 0, 10.0], 10.0), GLASS)
+    rho = (np.arange(40) + 0.5) * 0.15
+    solution = solve_path(light, refractions(faces), (9.2, 8.0), orders=16)
+    exact = harmonics(mie, rho, 0 * rho + 25.0, 16, side="exterior", term=1)
+    assert max(relative(solution.harmonics(rho, 0 * rho + 25.0), exact, rho)) < 2e-5
+
+
+def test_closed_lens_is_the_sum_of_its_paths():
+    # A dim rim, so that only the paths carry light: with 0, 2 and 4 internal
+    # reflections they leave 6.8e-5 of the body's total field.
+    faces, rim = LENSES["even asphere"].surfaces(10.0), 7.5
+    light = beam(10.0, 0.2)
+    rho, z = disc(LENSES["even asphere"], 10.0)
+    body = solve_body(light, *faces, rim, GLASS)
+    total = body.harmonics(rho, z) + harmonics(light, rho, z, 1)
+    paths, left = 0, []
+    for count in (0, 2, 4):
+        path = internal_reflections(faces, count)
+        paths = paths + solve_path(light, path, [rim] * len(path)).harmonics(rho, z)
+        left.append(max(relative(paths, total, rho)))
+    assert left[0] > 0.03 and left[1] < 2e-3 and left[2] < 1e-4
+
+
 def test_reference_refuses_what_it_cannot_solve():
     faces, light, _ = ball(10.0)
     with pytest.raises(ValueError, match="ideal mirror"):
@@ -112,3 +141,30 @@ def test_eikonal_and_spectral_agree_on_a_freeform_lens():
     # 3.9e-3 at R = 20; no reference of revolution exists for this face.
     row = compare_freeform(20.0)
     assert max(row["E"], row["H"]) < 4.6e-3
+
+
+@pytest.mark.parametrize("name", ["even asphere", "aspheric meniscus"])
+def test_both_routes_in_oblique_light(name):
+    # At 10 degrees and R = 20 the largest errors are 1.9e-4 and 5.6e-3.
+    row = compare(name, 20.0, tilt=10.0)
+    assert max(row["spectral"]["E"], row["spectral"]["H"]) < 2.3e-4
+    assert max(row["eikonal"]["E"], row["eikonal"]["H"]) < 6.5e-3
+
+
+@pytest.mark.parametrize(
+    "name", ["hyperboloid, n = 1.33", "hyperboloid, n = 3.5", *list(INDICES)[-1:]]
+)
+def test_both_routes_with_other_indices(name):
+    # At R = 20 the largest errors are 2.1e-4 and 4.4e-3, both at n = 1.33.
+    row = compare(name, 20.0)
+    assert max(row["spectral"]["E"], row["spectral"]["H"]) < 2.5e-4
+    assert max(row["eikonal"]["E"], row["eikonal"]["H"]) < 5.2e-3
+
+
+def test_an_edge_brings_the_eikonal_closer_to_the_finite_lens():
+    # With 24 % of the peak amplitude at the rim: 0.15 with the edge, 0.39 without.
+    (near,) = compare_edges(
+        "plane-hyperboloid", 20.0, 0.5, ("eikonal",), distances=(2,)
+    )["planes"]
+    assert near["fillet"] < 0.01
+    assert near["eikonal"] < 0.18 < 0.3 < near["no_edge"]

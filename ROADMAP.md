@@ -7,8 +7,8 @@ for the evidence and limits of the current implementation.
 ## Next
 
 - [ ] Extend the [nonspherical validation](docs/VALIDATION.md#nonspherical-lenses),
-  done for surfaces of revolution on axis, to freeform faces, oblique light and
-  finite rims, with an independent full-wave reference.
+  done for surfaces of revolution, to freeform faces with an independent
+  full-wave reference, and model the light that meets a lens's rim.
 - [ ] Measure sensitivity to FFT chart size, sampling and angular-band limits,
   and document practical convergence guidance.
 - [ ] Extend repeatable performance measurements to include memory use and
