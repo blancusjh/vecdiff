@@ -1,8 +1,8 @@
 """Nonspherical lenses against the Maxwell reference of ``revolution``.
 
 Every length scales with R, the vertex radius of the main face, except the
-wavelength (1). A collimated Gaussian beam polarized along x lights each
-two-surface lens on its axis. The errors are relative L2 differences of
+wavelength (1). A collimated Gaussian beam lights each two-surface lens, along
+its axis or tilted from it. The errors are relative L2 differences of
 complex E and H against ``revolution.solve_path``, with nothing fitted,
 on a disc that holds the beam R/2 behind the lens. The light propagates in
 free space from there on, so that error is the one of the whole field.
@@ -15,10 +15,18 @@ import numpy as np
 import vecdiff as vd
 from scipy.fft import next_fast_len
 
-from vecdiff_validation.revolution import meridian_order, relative, solve_path
+from vecdiff_validation.revolution import harmonics, relative, solve_path
 
 AIR = vd.media.HomogeneousRegion("air", vd.media.Dielectric(1.0))
 GLASS = vd.media.HomogeneousRegion("glass", vd.media.Dielectric(1.5))
+
+
+def medium(index):
+    """A region of the given index; the standard air and glass where they fit."""
+    known = {1.0: AIR, 1.5: GLASS}
+    return known.get(index) or vd.media.HomogeneousRegion(
+        f"n = {index}", vd.media.Dielectric(index)
+    )
 
 
 @dataclass(frozen=True)
@@ -30,6 +38,8 @@ class Lens:
     thickness: float
     waist: float = 0.2
     apertures: tuple[float, float] = (0.85, 0.8)
+    index: float = 1.5
+    outside: float = 1.0
 
     def surfaces(self, R):
         def face(shape, z):
@@ -58,27 +68,82 @@ LENSES = {
 }
 
 
-def refractions(faces):
+# The same faces with other indices. Curvatures scale so that the lens keeps
+# about the same power; the hyperboloid stays stigmatic for its index.
+INDICES = {
+    "hyperboloid, n = 1.33": Lens(
+        None, (-1.5, -(1.33**2), ()), 0.5, 0.15, (0.6, 0.6), 1.33
+    ),
+    "hyperboloid, n = 2": Lens(None, (-0.5, -4.0, ()), 0.4, 0.2, (0.8, 0.8), 2.0),
+    "hyperboloid, n = 3.5": Lens(None, (-0.2, -12.25, ()), 0.3, 0.2, (0.8, 0.8), 3.5),
+    "even asphere, n = 2": Lens(
+        (0.35, -0.5, (-0.3, 0.4)), (-0.4, 0.5, (0.25, -0.2)), 0.5, 0.2, (0.8, 0.8), 2.0
+    ),
+    "even asphere, n = 1.5 in water": Lens(
+        (0.7, -0.5, (-0.6, 0.8)),
+        (-0.8, 0.5, (0.5, -0.4)),
+        0.7,
+        0.2,
+        (0.8, 0.75),
+        1.5,
+        1.33,
+    ),
+}
+
+
+def refractions(faces, index=1.5, outside=1.0, edge=None):
+    before, inside = medium(outside), medium(index)
     return [
-        vd.system.Refraction(faces[0], AIR, GLASS),
-        vd.system.Refraction(faces[1], GLASS, AIR),
+        vd.system.Refraction(faces[0], before, inside, edge=edge),
+        vd.system.Refraction(faces[1], inside, before, edge=edge),
     ]
 
 
-def internal_reflection(faces):
-    """In through the front, reflected by the back, out through the front."""
-    front, back = refractions(faces)
-    turn = vd.system.Reflection(faces[1], GLASS, behind=AIR)
-    return [front, turn, vd.system.Refraction(faces[0], GLASS, AIR)]
+def internal_reflections(faces, count, edge=None):
+    """The path through a glass lens in air with ``count`` internal reflections."""
+    enter, leave = refractions(faces, edge=edge)
+    turns = [
+        vd.system.Reflection(faces[1 - i % 2], GLASS, behind=AIR) for i in range(count)
+    ]
+    if count % 2:
+        leave = vd.system.Refraction(faces[0], GLASS, AIR, edge=edge)
+    return [enter, *turns, leave]
 
 
-def beam(R, waist):
+def direction(tilt):
+    """Unit vector ``tilt`` radians from z toward x."""
+    return np.array([np.sin(tilt), 0.0, np.cos(tilt)])
+
+
+def beam(R, waist, tilt=0.0, outside=1.0):
+    """A Gaussian beam of waist ``waist * R`` aimed at the first vertex.
+
+    Along the axis it is polarized along x; a tilted one halfway between the
+    plane of incidence and its normal, to test both.
+    """
+    n = direction(tilt)
+    u = np.array([n[2], 0.0, -n[0]])
+    state = vd.fields.polarization
     return vd.fields.PlaneBeam(
         vd.fields.profiles.Gaussian(waist * R),
-        vd.fields.polarization.x,
+        state.cartesian(1, 1) if tilt else state.x,
         wavelength0=1.0,
-        region=AIR,
-        frame=vd.geometry.Frame([0, 0, -1.0]),
+        region=medium(outside),
+        frame=vd.geometry.Frame(-n, np.stack((u, [0.0, 1.0, 0.0], n), -1)),
+    )
+
+
+def light_of(lens, R, tilt=0.0):
+    return beam(R, lens.waist, tilt, lens.outside)
+
+
+def top_order(lens, R, tilt):
+    """The largest azimuthal order of the light: 1 along the axis."""
+    if not tilt:
+        return 1
+    return (
+        int(np.ceil(2 * np.pi * lens.outside * 2.5 * lens.waist * R * np.sin(tilt)))
+        + 10
     )
 
 
@@ -113,41 +178,47 @@ def lattice(R, halfwidth, spacing):
     return vd.sampling.CartesianGrid(axis, axis, vd.geometry.Frame([0, 0, -1.0]))
 
 
-def sampled(R, waist, grid):
+def sampled(beam, grid):
     """The beam sampled on ``grid``."""
-    light = beam(R, waist).profile(*np.meshgrid(grid.u, grid.v))
-    values = np.stack((light, np.zeros_like(light)), -1)
-    return vd.fields.TransverseElectricField(grid, 1.0, values)
+    field = beam.evaluate(grid).electric.values[..., :2]
+    return vd.fields.TransverseElectricField(grid, 1.0, field)
 
 
-def spectral(lens, R, *, transmission=None, halfwidth=1.0, spacing=0.42, **options):
-    """The wave route's Solution for ``lens`` at size R.
-
-    Twelve angular nodes, not the default 18: the partial waves that the
-    treatment interpolates between also light the steep outer zone, where they
-    pass the critical angle, and more nodes then lose accuracy (docs/VALIDATION.md).
-    """
+def spectral(
+    lens, R, tilt=0.0, *, transmission=None, halfwidth=1.0, spacing=0.42, **options
+):
+    """The wave route's Solution for ``lens`` at size R."""
     transmission = transmission or vd.alternatives.SpectralFresnel(nodes=12)
     faces = [
         continued(f, a * R, 0.05 * R) for f, a in zip(lens.surfaces(R), lens.apertures)
     ]
-    return vd.alternatives.WavePropagator(
-        vd.system.OpticalSystem(refractions(faces)),
-        transmission=transmission,
-        **options,
-    )(sampled(R, lens.waist, lattice(R, halfwidth, spacing)))
+    path = vd.system.OpticalSystem(refractions(faces, lens.index, lens.outside))
+    # A quarter of a wavelength more than Nyquist for the band in the glass.
+    spacing = min(spacing, 0.63 / max(lens.index, lens.outside))
+    return vd.alternatives.WavePropagator(path, transmission=transmission, **options)(
+        sampled(light_of(lens, R, tilt), lattice(R, halfwidth, spacing))
+    )
 
 
-def eikonal(lens, R, **options):
-    """The eikonal route's Solution for ``lens`` at size R."""
-    system = vd.system.OpticalSystem(refractions(lens.surfaces(R)))
-    return vd.propagation.Propagator(system, **options)(beam(R, lens.waist))
+def eikonal(lens, R, tilt=0.0, *, halfwidth=1.0, spacing=0.42, **options):
+    """The eikonal route's Solution: the meridian, or the lattice if tilted."""
+    path = refractions(lens.surfaces(R), lens.index, lens.outside)
+    propagator = vd.propagation.Propagator(vd.system.OpticalSystem(path), **options)
+    light = light_of(lens, R, tilt)
+    if not tilt:
+        return propagator(light)
+    return propagator(
+        sampled(light, lattice(R, halfwidth, spacing)), carrier=light.carrier
+    )
 
 
-def reference(lens, R, **options):
-    apertures = [a * R for a in lens.apertures]
+def reference(lens, R, tilt=0.0, **options):
     return solve_path(
-        beam(R, lens.waist), refractions(lens.surfaces(R)), apertures, **options
+        light_of(lens, R, tilt),
+        refractions(lens.surfaces(R), lens.index, lens.outside),
+        [a * R for a in lens.apertures],
+        orders=top_order(lens, R, tilt),
+        **options,
     )
 
 
@@ -158,30 +229,33 @@ def disc(lens, R, spacing=0.25):
     return rho, np.full(count, (lens.thickness + 0.5) * R)
 
 
-def compare(name, R, routes=("spectral", "eikonal"), **options):
-    """One row: the reference's residuals and each route's error and time."""
-    lens = LENSES[name]
+def compare(name, R, routes=("spectral", "eikonal"), *, tilt=0.0, **options):
+    """One row: the reference's residuals and each route's error and time.
+
+    ``name`` is one of LENSES or INDICES and ``tilt`` the angle of incidence in
+    degrees; ``options`` holds keywords for a route under its name.
+    """
+    lens = {**LENSES, **INDICES}[name]
+    angle = np.radians(tilt)
+    top = top_order(lens, R, angle)
     rho, z = disc(lens, R)
     start = perf_counter()
-    exact = reference(lens, R)
-    target = exact.order(rho, z)
+    exact = reference(lens, R, angle)
+    target = exact.harmonics(rho, z)
     row = dict(
         lens=name,
         R=R,
+        tilt=tilt,
         reference_s=perf_counter() - start,
         residual=exact.residual,
         edge=exact.edge,
     )
-    run = dict(
-        spectral=spectral,
-        local=lambda lens, R, **kw: spectral(lens, R, transmission="local", **kw),
-        eikonal=eikonal,
-    )
     for route in routes:
         start = perf_counter()
+        run = dict(spectral=spectral, eikonal=eikonal)[route]
         try:
-            solution = run[route](lens, R, **options.get(route, {}))
-            field = meridian_order(solution, rho, z)
+            solution = run(lens, R, angle, **options.get(route, {}))
+            field = harmonics(solution, rho, z, top)
         except ValueError as refusal:
             row[route] = dict(refused=str(refusal))
             continue
@@ -219,7 +293,7 @@ def freeform(R):
 def compare_freeform(R, *, halfwidth=0.85, spacing=0.42, **eikonal_options):
     """Eikonal against spectral, E and H, on a plane that holds the beam."""
     system = vd.system.OpticalSystem(refractions(freeform(R)))
-    light = sampled(R, 0.2, lattice(R, halfwidth, spacing))
+    light = sampled(beam(R, 0.2), lattice(R, halfwidth, spacing))
     treatment = vd.alternatives.SpectralFresnel(nodes=12)
     count = int(np.ceil(1.3 * R / 0.5))
     axis = np.linspace(-0.65 * R, 0.65 * R, count)

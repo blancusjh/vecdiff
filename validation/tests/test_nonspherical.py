@@ -13,12 +13,12 @@ from vecdiff_validation.nonspherical import (
     compare,
     compare_freeform,
     disc,
-    internal_reflection,
+    internal_reflections,
     reference,
     refractions,
 )
 from vecdiff_validation.revolution import (
-    meridian_order,
+    harmonics,
     relative,
     ring_fields,
     solve_path,
@@ -37,7 +37,7 @@ def test_ring_fields_satisfy_maxwell():
     ring = (np.array([1.9]), np.array([-0.3]))
 
     def at(r, s):
-        return ring_fields([r], [s], *ring, n)[..., 0, 0]
+        return ring_fields([r], [s], *ring, n)[0, ..., 0, 0]
 
     dr = (at(rho + h, z) - at(rho - h, z)) / (2 * h)
     dz = (at(rho, z + h) - at(rho, z - h)) / (2 * h)
@@ -58,30 +58,30 @@ def test_reference_is_the_debye_term_of_a_sphere():
     faces, light, mie = ball(20.0)
     rho, z = disc(LENSES["ball"], 20.0)
     solution = solve_path(light, refractions(faces), (17.0, 16.0))
-    exact = meridian_order(mie, rho, z, side="exterior", term=1)
-    assert max(relative(solution.order(rho, z), exact, rho)) < 1e-7
+    exact = harmonics(mie, rho, z, 1, side="exterior", term=1)
+    assert max(relative(solution.harmonics(rho, z), exact, rho)) < 1e-7
     assert max(solution.residual) < 1e-6 and max(solution.edge) < 1e-6
     # The light reflected by the first face is term 0.
     first = solve_path(light, [Reflection(faces[0], AIR, behind=GLASS)], (17.0,))
-    exact = meridian_order(mie, rho, 0 * rho - 10.0, side="exterior", term=0)
-    assert max(relative(first.order(rho, 0 * rho - 10.0), exact, rho)) < 1e-7
+    exact = harmonics(mie, rho, 0 * rho - 10.0, 1, side="exterior", term=0)
+    assert max(relative(first.harmonics(rho, 0 * rho - 10.0), exact, rho)) < 1e-7
 
 
 def test_reference_follows_an_internal_reflection():
     faces, light, mie = ball(20.0)
     rho = (np.arange(60) + 0.5) * 0.2
-    solution = solve_path(light, internal_reflection(faces), (17.0, 16.0, 16.0))
-    exact = meridian_order(mie, rho, 0 * rho - 10.0, side="exterior", term=2)
+    solution = solve_path(light, internal_reflections(faces, 1), (17.0, 16.0, 16.0))
+    exact = harmonics(mie, rho, 0 * rho - 10.0, 1, side="exterior", term=2)
     # 1.8e-4: the returning light still reaches the edge of the front chart.
-    assert max(relative(solution.order(rho, 0 * rho - 10.0), exact, rho)) < 3e-4
+    assert max(relative(solution.harmonics(rho, 0 * rho - 10.0), exact, rho)) < 3e-4
     assert solution.edge[-1] > 1e-3
 
 
 def test_reference_converges_on_an_asphere():
     lens = LENSES["even asphere"]
     rho, z = disc(lens, 10.0)
-    coarse = reference(lens, 10.0).order(rho, z)
-    fine = reference(lens, 10.0, per_wavelength=6, offset=6).order(rho, z)
+    coarse = reference(lens, 10.0).harmonics(rho, z)
+    fine = reference(lens, 10.0, per_wavelength=6, offset=6).harmonics(rho, z)
     assert max(relative(coarse, fine, rho)) < 1e-5
 
 

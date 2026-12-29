@@ -78,13 +78,14 @@ python module _reference_core
       double precision dimension(4,np),intent(in) :: bary
       complex*16 dimension(3,np),intent(out) :: electric,magnetic
     end subroutine
-    subroutine ring_fields(np,ns,rho,z,a,zs,k0,index,digits,out)
+    subroutine ring_fields(np,ns,nm,m0,rho,z,a,zs,k0,index,digits,out)
       integer intent(hide),depend(rho) :: np=len(rho)
       integer intent(hide),depend(a) :: ns=len(a)
+      integer intent(in) :: nm,m0
       double precision dimension(np),intent(in) :: rho,z
       double precision dimension(ns),intent(in) :: a,zs
       double precision intent(in) :: k0,index,digits
-      complex*16 dimension(6,3,np,ns),intent(out) :: out
+      complex*16 dimension(6,3,np,ns,nm),intent(out) :: out
     end subroutine
   end interface
 end python module
