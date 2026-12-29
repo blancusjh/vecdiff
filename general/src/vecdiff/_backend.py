@@ -299,30 +299,38 @@ def _is_own(value):
     return package == "vecdiff" or package.startswith("vecdiff_")
 
 
-def _convert(value, array):
+def _convert(value, array, seen=None):
     """Copy of a vecdiff object, list or tuple with every array passed through `array`.
 
     Only vecdiff's own objects are walked (fields, grids, frames, spectra), so
     matplotlib axes or user objects passed alongside are left untouched.
     Constructors are bypassed: they would place arrays on the current device.
+    ``seen`` holds the copies already made by object id: what two objects share
+    is copied once, and objects that refer to each other end the walk.
     """
+    seen = {} if seen is None else seen
+    if id(value) in seen:
+        return seen[id(value)]
+
     if isinstance(value, (list, tuple)):
-        return type(value)(_convert(item, array) for item in value)
+        return type(value)(_convert(item, array, seen) for item in value)
 
     if isinstance(value, dict):
-        return {key: _convert(item, array) for key, item in value.items()}
+        return {key: _convert(item, array, seen) for key, item in value.items()}
 
     if is_device_array(value) or (
         isinstance(value, np.ndarray) and value.dtype.kind in "biufc"
     ):
-        return array(value)
+        seen[id(value)] = array(value)
+        return seen[id(value)]
 
     if _is_own(value) and hasattr(value, "__dict__"):
-        state = vars(value)
-        converted = {key: _convert(item, array) for key, item in state.items()}
+        state = dict(vars(value))
+        clone = seen[id(value)] = object.__new__(type(value))
+        converted = {key: _convert(item, array, seen) for key, item in state.items()}
         if all(converted[key] is state[key] for key in state):
+            seen[id(value)] = value
             return value
-        clone = object.__new__(type(value))
         for key, item in converted.items():
             object.__setattr__(clone, key, item)
         return clone

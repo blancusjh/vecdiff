@@ -83,6 +83,17 @@ def test_host_copies_reach_the_arrays_inside_vecdiff_objects():
     assert copy[1] is not grid and copy[1].points is not grid.points
 
 
+def test_host_copies_of_objects_that_refer_to_each_other_end():
+    from vecdiff._backend import _convert
+
+    first, second = (o.sampling.PointGrid([[0.0, 0.0, z]]) for z in (1.0, 2.0))
+    object.__setattr__(first, "other", second)
+    object.__setattr__(second, "other", first)
+    copy = _convert(first, lambda a: a.copy())
+    assert copy is not first and copy.other.other is copy
+    assert_allclose(copy.other.points, second.points)
+
+
 @gpu
 def test_gpu_beam_spectrum_and_fft_match_the_cpu(on_gpu):
     rng = np.random.default_rng(1)
