@@ -96,6 +96,64 @@ radiation pressure on a Mie sphere against Wiscombe's MIEV0.
 [`exact_references.py`](../general/examples/exact_references.py) runs a few
 of these identities.
 
+## Nonspherical lenses
+
+```sh
+.venv/bin/python validation/nonspherical_lenses.py   # about seven minutes
+```
+
+`vecdiff_validation.revolution.solve_path` is a Maxwell reference for smooth
+dielectric surfaces of revolution. Dipole rings a short distance off each
+interface radiate the light of either side, and their currents follow from the
+continuity of tangential E and H by least squares, without Fresnel
+coefficients, rays or tangent planes. It solves one interface at a time, so it
+gives the light of one path, as the library does, without the internal
+reflections and the rim that a closed-body solver adds. It takes linearly
+polarized light on the axis, and the light must fade before the chart's
+`aperture` (`edge` reports what reaches it). On a ball it matches the Debye
+terms 0 and 1 to about 1 × 10⁻⁹ at R = 20 and 40 λ0. On every lens below, the
+jump it leaves in tangential E and H between the fitted points is under
+5 × 10⁻⁷ of the field. At R = 80 λ0 it takes about ten seconds.
+
+The lenses (`nonspherical.LENSES`) have n = 1.5 and scale with R. They are lit
+by a Gaussian beam of waist 0.2 R. Relative L2 error of complex E on a disc
+that holds the whole beam (that of H is the same to 0.3 % for R ≥ 20 λ0):
+
+| Lens | Route | R = 10 λ0 | 20 | 40 | 80 | 160 |
+|---|---|---|---|---|---|---|
+| plane–hyperboloid | spectral | 1.4e-3 | 1.1e-4 | 5.2e-5 | 2.6e-5 | |
+| | eikonal | 7.8e-3 | 3.6e-3 | 1.8e-3 | 8.8e-4 | 4.4e-4 |
+| ellipsoid–plane | spectral | 2.9e-4 | 8.5e-5 | 3.6e-5 | 1.7e-5 | |
+| | eikonal | 8.8e-3 | 4.2e-3 | 2.1e-3 | 1.1e-3 | 5.2e-4 |
+| even asphere, both faces | spectral | 4.5e-4 | 1.4e-4 | 7.2e-5 | 3.6e-5 | |
+| | eikonal | 1.1e-2 | 5.1e-3 | 2.5e-3 | 1.3e-3 | 6.2e-4 |
+| aspheric meniscus | spectral | 2.7e-4 | 8.8e-5 | 3.8e-5 | 1.9e-5 | |
+| | eikonal | 5.8e-3 | 2.5e-3 | 1.2e-3 | 5.9e-4 | 3.0e-4 |
+| ball (control) | spectral | 8.1e-3 | 1.4e-4 | 6.1e-5 | 3.0e-5 | |
+| | eikonal | 5.1e-1 | 1.1e-1 | 8.6e-3 | 2.4e-3 | 1.1e-3 |
+
+Both errors halve when R doubles, on nonspherical faces as on spheres. The
+ball is the exception at small R for the eikonal route: the beam focuses close
+to the second face and diffracts beyond the carried rays, and the report says
+so (unsupported amplitude 0.50, 0.10 and 0.005 at R = 10, 20 and 40 λ0).
+
+A lens with one freeform face without any symmetry (astigmatism, a twist and a
+cubic term, `compare_freeform`) has no such reference. There the eikonal
+differs from the spectral route by 1.2e-2, 3.9e-3, 1.9e-3 and 1.1e-3 at
+R = 10, 20, 40 and 80 λ0. Both apply Fresnel on the tangent plane, so this
+agreement does not test that step; the table does, on surfaces of revolution.
+
+Limits: one index, axial light, waist 0.2 R, two refractions. Below R ≈ 7 λ0
+this beam does not fade within the lenses, so the reference is not valid there.
+
+**Angular nodes of `SpectralFresnel`.** These runs use `nodes=12`, not the
+default 18. The partial waves that the treatment interpolates between also
+light the outer zone of a steep face, where some pass the critical angle and
+the Fresnel coefficients are not smooth. More nodes then lose accuracy: on the
+ball at R = 20 λ0, 8, 12, 18 and 26 nodes give 1.4e-4, 1.4e-4, 5.9e-4 and
+4.8e-3. Flattening the unlit zone of the even asphere sooner removes the
+effect.
+
 ## Wave transport
 
 These records check the other method, `alternatives.WavePropagator`, and
