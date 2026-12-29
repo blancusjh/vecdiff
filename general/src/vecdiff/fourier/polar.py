@@ -436,6 +436,8 @@ def _far(S, c, x, t, orders, sources, low, targets, tolerance):
     """
     import finufft
 
+    from vecdiff.fourier.nufft import _finufft_options
+
     if not (len(sources) and len(targets)):
         return
 
@@ -454,7 +456,13 @@ def _far(S, c, x, t, orders, sources, low, targets, tolerance):
     batch = max(1, min(2 * _FAR_TERMS * width, 2**24 // max(len(xs), len(ts))))
     # One thread, as in fourier.nufft: many small plans, and shared machines.
     plan = finufft.Plan(
-        3, 1, n_trans=batch, eps=max(tolerance, 1e-14), isign=1, nthreads=1
+        3,
+        1,
+        n_trans=batch,
+        eps=max(tolerance, 1e-14),
+        isign=1,
+        nthreads=1,
+        **_finufft_options(),
     )
     plan.setpts(x=xs, s=ts)
     labels = [

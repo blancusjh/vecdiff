@@ -280,8 +280,8 @@ def reflect(
     return _apply_to_field(field, matrix, incident_direction)
 
 
-def _fresnel_basis(d, n, n1, n2):
-    ci = bd.sum(d * n, axis=-1)
+def _te_axis(d, n):
+    """The unit TE axis d x n, or any tangent axis at normal incidence."""
     s = bd.cross(d, n)
     size = bd.linalg.norm(s, axis=-1, keepdims=True)
     fallback = bd.cross(
@@ -291,7 +291,12 @@ def _fresnel_basis(d, n, n1, n2):
         ),
     )
     s = bd.where(size > 1e-12, s / bd.maximum(size, 1e-300), fallback)
-    s /= bd.linalg.norm(s, axis=-1, keepdims=True)
+    return s / bd.linalg.norm(s, axis=-1, keepdims=True)
+
+
+def _fresnel_basis(d, n, n1, n2):
+    ci = bd.sum(d * n, axis=-1)
+    s = _te_axis(d, n)
     ci_abs = abs(ci)
     ct = bd.sqrt(1 - (n1 / n2) ** 2 * (1 - ci_abs**2) + 0j)
     dt = (n1 / n2) * (d - ci[..., None] * n) + (bd.where(ci < 0, -1.0, 1.0) * ct)[
@@ -303,6 +308,56 @@ def _fresnel_basis(d, n, n1, n2):
     return s, pi, pt, dt, ts, tp
 
 
+def reflection_amplitudes(cosine, n1, n2):
+    """(r_s, r_p) of a boundary for incidence cosines >= 0, from index n1.
+
+    ``n2`` is the index beyond the surface, complex in an absorbing medium,
+    or None for an ideal mirror (r_s = -1, r_p = 1: tangential E vanishes).
+    w = n2 cos(theta_t) = sqrt(n2^2 - n1^2 sin^2(theta_i)) is taken with
+    Im w >= 0, the transmitted wave that leaves or decays, so total internal
+    reflection has complex amplitudes of modulus one. This is the only place
+    wave transport reads a reflecting boundary: a coating is another pair of
+    amplitudes of the same cosine.
+    """
+    if n2 is None:
+        return -bd.ones_like(cosine), bd.ones_like(cosine)
+    w = bd.sqrt(n2**2 - n1**2 * (1 - cosine**2) + 0j)
+    r_s = (n1 * cosine - w) / (n1 * cosine + w)
+    r_p = (n2**2 * cosine - n1 * w) / (n2**2 * cosine + n1 * w)
+    return r_s, r_p
+
+
+def _reflection_basis(d, n, n1, n2):
+    """(s, p_i, p_r, d_r, r_s, r_p) of light travelling along d at a normal n.
+
+    Back-facing points (d . n < 0) take the coefficients of |d . n|, the same
+    continuation the transmitted field takes there.
+    """
+    ci = bd.sum(d * n, axis=-1)
+    s = _te_axis(d, n)
+    dr = d - 2 * ci[..., None] * n
+    rs, rp = reflection_amplitudes(abs(ci), n1, n2)
+    return s, bd.cross(s, d), bd.cross(s, dr), dr, rs, rp
+
+
+def interaction_basis(directions, normals, n1, n2, branch, coefficients="fresnel"):
+    """(s, p_i, p_o, d_o, a_s, a_p, n_o) of the wave that leaves on ``branch``.
+
+    Its field is a_s (E . s) s + a_p (E . p_i) p_o, travelling along d_o in
+    index n_o. "transmitted" is refraction, "reflected" the Fresnel reflection
+    and "mirror" the ideal one. coefficients "unity" sets t_s = t_p = 1, and
+    for a reflection the ideal mirror's amplitudes, of modulus one.
+    """
+    if branch == "transmitted":
+        s, pi, po, do, a_s, a_p = _fresnel_basis(directions, normals, n1, n2)
+        if coefficients == "unity":
+            a_s, a_p = bd.ones_like(a_s), bd.ones_like(a_p)
+        return s, pi, po, do, a_s, a_p, n2
+    if coefficients == "unity" or branch == "mirror":
+        n2 = None
+    return (*_reflection_basis(directions, normals, n1, n2), n1)
+
+
 def apply_transmission(directions, normals, n1, n2, wave, *, coefficients="fresnel"):
     """Apply transmission with Fresnel or unit s/p electric amplitudes.
 
@@ -311,16 +366,33 @@ def apply_transmission(directions, normals, n1, n2, wave, *, coefficients="fresn
     """
     if coefficients not in ("fresnel", "unity"):
         raise ValueError("coefficients must be 'fresnel' or 'unity'")
+    return _apply(directions, normals, n1, n2, wave, "transmitted", coefficients)
+
+
+def apply_reflection(
+    directions, normals, n1, n2, wave, *, branch="reflected", coefficients="fresnel"
+):
+    """The reflected E and Z0 H of waves with transverse E ``wave`` (..., 2).
+
+    ``n2`` is the index behind the surface (complex where it absorbs), unused
+    by branch "mirror", the ideal one.
+    """
+    if coefficients not in ("fresnel", "unity"):
+        raise ValueError("coefficients must be 'fresnel' or 'unity'")
+    if branch not in ("reflected", "mirror"):
+        raise ValueError("branch must be 'reflected' or 'mirror'")
+    return _apply(directions, normals, n1, n2, wave, branch, coefficients)
+
+
+def _apply(directions, normals, n1, n2, wave, branch, coefficients):
     d, n = bd.broadcast_arrays(bd.asarray(directions), bd.asarray(normals))
     wave = bd.asarray(wave)
     ez = -(d[..., 0] * wave[..., 0] + d[..., 1] * wave[..., 1]) / d[..., 2]
-    if n1 == n2:
+    if branch == "transmitted" and n1 == n2:
         electric = bd.concatenate((wave, ez[..., None]), axis=-1)
         return bd.concatenate((electric, n1 * bd.cross(d, electric)), axis=-1)
-    s, pi, pt, dt, ts, tp = _fresnel_basis(d, n, n1, n2)
-    if coefficients == "unity":
-        ts, tp = bd.ones_like(ts), bd.ones_like(tp)
+    s, pi, po, do, c_s, c_p, n_o = interaction_basis(d, n, n1, n2, branch, coefficients)
     a_s = s[..., 0] * wave[..., 0] + s[..., 1] * wave[..., 1] + s[..., 2] * ez
     a_p = pi[..., 0] * wave[..., 0] + pi[..., 1] * wave[..., 1] + pi[..., 2] * ez
-    electric = (ts * a_s)[..., None] * s + (tp * a_p)[..., None] * pt
-    return bd.concatenate((electric, n2 * bd.cross(dt, electric)), axis=-1)
+    electric = (c_s * a_s)[..., None] * s + (c_p * a_p)[..., None] * po
+    return bd.concatenate((electric, n_o * bd.cross(do, electric)), axis=-1)
