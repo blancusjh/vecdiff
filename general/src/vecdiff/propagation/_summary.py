@@ -41,6 +41,8 @@ def paired(solution):
     leg, None for an identity); a WavePropagator every element between
     unequal indices.
     """
+    from vecdiff.propagation.propagator import identity
+
     reports = iter(solution.reports)
     carriers = solution.carriers
     rows = []
@@ -50,7 +52,7 @@ def paired(solution):
             carried = leg is not None
         else:
             leg = solution.legs[index - 1] if index <= len(solution.legs) else None
-            carried = element.incident.material.n != element.outgoing.material.n
+            carried = not identity(element)
         rows.append((index, element, leg, next(reports, None) if carried else None))
     return rows
 
