@@ -590,10 +590,11 @@ max_sine=0.85, transport_tolerance=1e-10)` carries a sampled field or a
 Fresnel treatment between, needs no carrier, and returns the same `Solution`
 (its `reports` are the treatment's, its `legs` the incident and transmitted
 surface transports). A beam is refused: sample it on a `CartesianGrid`. Its
-path holds refractions of unbounded faces only: edges, stops and reflections
-are refused. Charts must be ordered, nonintersecting graphs with the input
-lattice's orientation and transverse origin. Wave transport does not include
-returning branches or a finite-body rim solver. See the
+path holds refractions and reflections of unbounded faces (edges and stops are
+refused). Charts must be ordered, nonintersecting graphs with the input
+lattice's orientation (or, met from their other side, its reverse) and
+transverse origin. A path holds the encounters it names, one branch each;
+there is no finite-body rim solver. See the
 [runnable example](../general/examples/wave_transport.py) and the
 [validation records](VALIDATION.md#wave-transport).
 
@@ -616,6 +617,43 @@ system = vd.system.OpticalSystem(
 solution = vd.alternatives.WavePropagator(system, transmission="spectral")(incident)
 print(solution.field(z=20 * wavelength).irradiance().max())
 ```
+
+**Reflection.** `system.Reflection(surface, medium, behind=b)` is carried by
+the treatment's `reflect`: each incident direction (spectral) or the local one
+takes r_s and r_p of the tangent plane, with the transmitted wave decaying
+beyond the critical angle or in an absorbing `b`; without `behind` it is the
+ideal mirror. The reflected E and H on the surface radiate into the incident
+medium. The spectrum that results lies on the same lattice points in the
+reversed frame (u, −v, −n), where it travels forward (`direction` +1), and
+the following surfaces are met from their other side. A path that meets a
+surface again from the same side reuses its transport.
+
+- A mirror turns light by twice its slope. What travels more steeply than
+  `max_sine` is not in the spectrum; `radiated_power_fraction` of each report
+  (the power of the radiated spectrum over the flux of the surface trace)
+  then falls below one. It is a power: the share of amplitude missing is
+  sqrt(1 - fraction), so 0.99999 already means 0.3 %. Raise `max_sine` (to
+  0.98) and `angular_limit` (to 0.7) when light leaves steeply. At R = 20 λ,
+  relative to the converged result, the default band left 0.12 % on the
+  reflection of an ellipsoid (conic −1/n²) and 2.2 % on a plane-hyperboloid
+  lens crossed with one internal reflection; with the wider band both were
+  converged to 4e-5 or better.
+- The chart must hold the beam: the light its rim cuts off radiates from the
+  rim. On a sphere of 40 λ, a Gaussian cut at a relative amplitude of 7e-5
+  left an error of 0.44 %, against 0.0029 % for a narrower beam held whole.
+- More angular nodes are not always better: beyond the critical angle of
+  steep, unlit parts of the chart the response is not smooth, and on the
+  plane-hyperboloid lens 30 nodes moved the result by 0.6 % where 12 and 18
+  agreed to 2e-4.
+- Light that leaves glass near the critical angle has two further limits. On
+  the exit plane of that lens at R = 20 λ, against the exact plane, the
+  default `outer_nodes=6` (with 12 central nodes) left 0.19 % in the waves
+  leaving below a sine of 0.8, and 18 of each left 0.02 %. The waves beyond
+  `max_sine` = 0.98, nearly parallel to the plane, were 0.8 % of the field on
+  the periodic lattice; they are left out, and widening the band to 0.9995
+  still missed 0.25 %.
+- `reflection_amplitudes(cosine, n1, n2)` in `alternatives/_fresnel.py` is
+  the one place a reflecting boundary enters.
 
 ### Surface transfer: `SurfaceTransport`
 
@@ -674,7 +712,7 @@ patches, transverse direction limit 0.65 and relative modal cutoff 1e-7.
 These are validated benchmark settings, not universal error bounds. Complex
 transmitted directions are retained by the local symbol under TIR. The
 back-facing continuation is part of the forward approximation; shadowing and
-returning branches are not solved.
+returning branches the path does not name are not solved.
 
 `LocalFresnel` estimates a local incident wavevector internally:
 

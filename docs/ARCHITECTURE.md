@@ -66,8 +66,9 @@ transport.
 
 `alternatives.WavePropagator(system, transmission="local" | "spectral")`
 returns the same `Solution` by wave transport, without a carrier: it carries
-refractions of unbounded faces only and refuses edges, stops and
-reflections. `LocalFresnel` owns phase-gradient estimation; `SpectralFresnel`
+refractions and reflections of unbounded faces and refuses edges and stops.
+After a reflection its spectra lie on the same lattice points in the reversed
+frame, so every surface transport stays a forward one. `LocalFresnel` owns phase-gradient estimation; `SpectralFresnel`
 owns directional spectral interpolation; both reuse the same surface transfer
 and reconstruction. The private `alternatives/_directions.py` and
 `_fresnel.py` modules hold their shared algebra. `system.PlanarInterface` is

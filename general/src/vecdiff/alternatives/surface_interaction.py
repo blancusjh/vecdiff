@@ -1,7 +1,8 @@
 """Transmission and reflection at dielectric boundaries.
 
-Planar scattering is exact mode by mode. Curved-surface transmission applies
-tangent-plane Fresnel to individual incident directions."""
+Planar scattering is exact mode by mode. Curved surfaces apply tangent-plane
+Fresnel, of the transmitted or the reflected wave, to individual incident
+directions (SpectralFresnel) or to one local direction (LocalFresnel)."""
 
 from __future__ import annotations
 
@@ -19,11 +20,11 @@ from vecdiff.alternatives._directions import (
     transmitted_direction,
 )
 from vecdiff.alternatives._fresnel import (
-    _fresnel_basis,
+    _apply,
     apply_fresnel,
-    apply_transmission,
     fresnel_reflection_matrix,
     fresnel_transmission_matrix,
+    interaction_basis,
 )
 from vecdiff.alternatives.surface_transfer import BandPlanCache
 from vecdiff.fields import ElectricField, ElectromagneticField
@@ -174,14 +175,29 @@ class TransmissionReport:
     retained_modes: int
     omitted_modal_l2: float
     transport_ranks: tuple[int, ...]
+    # Power the outgoing spectrum holds over the flux of the surface trace.
+    radiated_power_fraction: float | None = None
 
 
 @dataclass(frozen=True)
 class Transmission:
-    """Transmitted E/H on the interface, before outgoing reconstruction."""
+    """E/H of the wave that leaves (transmitted or reflected) on the interface,
+    before outgoing reconstruction."""
 
     field: ElectromagneticField
     report: TransmissionReport | LocalTransmissionReport
+
+
+def _indices(interface, branches):
+    """(n1, n2) of an encounter on one of ``branches``; n2 None at a mirror."""
+    if interface.branch not in branches:
+        method = {"transmitted": "transmit"}.get(interface.branch, "reflect")
+        raise ValueError(f"a {interface.branch} encounter is carried by {method}()")
+    far = interface.far
+    return interface.incident.material.n, None if far is None else far.material.n
+
+
+REFLECTED = ("reflected", "mirror")
 
 
 class SpectralFresnel:
@@ -193,7 +209,12 @@ class SpectralFresnel:
     interpolation uses a fine central patch and coarser outer patches. Plans
     are cached for fixed geometry/material/wavelength and modal support.
 
-    ``coefficients="unity"`` sets t_s=t_p=1 for a vector unity-transmission control.
+    ``transmit`` gives the refracted wave of a system.Refraction and ``reflect``
+    the reflected wave of a system.Reflection (a boundary, whose medium behind
+    may absorb, or an ideal mirror), by the same decomposition.
+
+    ``coefficients="unity"`` sets t_s=t_p=1 for a vector unity-transmission control
+    (a reflection then has the ideal mirror's amplitudes, of modulus one).
     Refraction, polarization rotation, E/H completion and transport stay the
     same; this does not replace vector transport with a scalar Helmholtz solver.
     """
@@ -249,14 +270,23 @@ class SpectralFresnel:
 
     def transmit(self, spectrum, interface, transport):
         """Return coherent transmitted E/H; no single resultant ray is inferred."""
+        return self._interact(spectrum, interface, transport, ("transmitted",))
+
+    def reflect(self, spectrum, interface, transport):
+        """Return coherent reflected E/H on the interface, on its incident side."""
+        return self._interact(spectrum, interface, transport, REFLECTED)
+
+    def _interact(self, spectrum, interface, transport, branches):
         from scipy.interpolate import BarycentricInterpolator  # lazy: slow to import
 
         if not isinstance(spectrum, PlaneSpectrum):
-            raise TypeError("direction-resolved transmission requires a PlaneSpectrum")
+            raise TypeError("direction-resolved Fresnel requires a PlaneSpectrum")
+        n1, n2 = _indices(interface, branches)
         modes = spectrum.expansion
-        if modes.region != interface.before or transport.region != interface.before:
+        before = interface.incident
+        if modes.region != before or transport.region != before:
             raise ValueError(
-                "spectrum and incident transport must belong to the refraction's "
+                "spectrum and incident transport must belong to the encounter's "
                 "incident region"
             )
         if modes.wavelength0 != transport.wavelength0:
@@ -270,7 +300,6 @@ class SpectralFresnel:
             atol=1e-12 * modes.wavelength0,
         ):
             raise ValueError("spectrum must use the incident transport plane")
-        n1, n2 = interface.before.material.n, interface.after.material.n
         basis = transport.plane.frame.basis
         k = modes.wavevectors @ basis
         occupied = bd.any(modes.amplitudes != 0, axis=-1)
@@ -280,7 +309,7 @@ class SpectralFresnel:
             raise ValueError(
                 "incident evanescent/backward waves require a different transport model"
             )
-        if n1 == n2:
+        if interface.branch == "transmitted" and n1 == n2:
             return Transmission(
                 transport.forward(spectrum),
                 TransmissionReport(int(occupied.sum()), 0.0, (transport.rank,)),
@@ -306,7 +335,9 @@ class SpectralFresnel:
             bounds = bd.max(abs(d[:, :2]), axis=0) * (1 + 1e-12)
             normals = transport.grid.normals.reshape(-1, 3) @ basis
             edges = [bd.array([-v, v]) for v in bounds]
-            if n1 > n2:
+            # Beyond a rarer medium the response has a critical angle.
+            critical = n2 is not None and not isinstance(n2, complex) and n1 > n2
+            if critical:
                 c = self.central_width
                 edges = [
                     bd.array([-v, -c, c, v]) if v > c else bd.array([-v, v])
@@ -324,7 +355,7 @@ class SpectralFresnel:
                     central = bd.all(lo >= -self.central_width - 1e-7) and bd.all(
                         hi <= self.central_width + 1e-7
                     )
-                    nt = self.nodes if central or n1 <= n2 else self.outer_nodes
+                    nt = self.nodes if central or not critical else self.outer_nodes
                     cheb = bd.cos(bd.pi * (bd.arange(nt) + 0.5) / nt)
                     axes, weights = [], []
                     for j in range(2):
@@ -358,13 +389,14 @@ class SpectralFresnel:
                         wave = plan(
                             lattice.reshape(transport.plane.shape + (2,))
                         ).reshape(-1, 2)
-                        return apply_transmission(
+                        return _apply(
                             direction,
                             normals,
                             n1,
                             n2,
                             wave,
-                            coefficients=self.coefficients,
+                            interface.branch,
+                            self.coefficients,
                         )
 
                     # Nodes are independent; summing in node order keeps the
@@ -401,6 +433,7 @@ class LocalTransmissionReport:
     longitudinal_relative_amplitude: float
     dark_samples: int
     discarded_surface_relative_amplitude: float
+    radiated_power_fraction: float | None = None
 
 
 class LocalFresnel:
@@ -417,6 +450,7 @@ class LocalFresnel:
     No Poynting direction or user-supplied eikonal is used. Dark samples are
     zeroed below the relative amplitude cutoff. The dyadic projects onto the
     inferred incident polarization plane; that loss is explicitly reported.
+    ``transmit`` serves a system.Refraction and ``reflect`` a system.Reflection.
     """
 
     def __init__(
@@ -453,13 +487,20 @@ class LocalFresnel:
         )
 
     def transmit(self, spectrum, interface, transport):
+        """Transmitted E/H on the interface along the inferred direction."""
+        return self._interact(spectrum, interface, transport, ("transmitted",))
+
+    def reflect(self, spectrum, interface, transport):
+        """Reflected E/H on the interface along the inferred direction."""
+        return self._interact(spectrum, interface, transport, REFLECTED)
+
+    def _interact(self, spectrum, interface, transport, branches):
+        n1, n2 = _indices(interface, branches)
         if (
             transport.surface is not interface.surface
-            or spectrum.expansion.region != interface.before
+            or spectrum.expansion.region != interface.incident
         ):
-            raise ValueError(
-                "local transmission requires the incident interface transport"
-            )
+            raise ValueError("local Fresnel requires the incident interface transport")
         modes = spectrum.expansion
         magnitude = bd.linalg.norm(modes.amplitudes, axis=-1)
         k = modes.wavevectors @ transport.plane.frame.basis
@@ -493,7 +534,7 @@ class LocalFresnel:
         length = bd.linalg.norm(wavevector, axis=-1)
         if bd.any(lit & (length <= 1e-12 * transport.k)):
             raise ValueError(
-                "local phase gradient is undefined in an illuminated region; use spectral transmission"
+                "local phase gradient is undefined in an illuminated region; use the spectral treatment"
             )
         direction = divide(wavevector, length[..., None], lit[..., None])
         direction[~lit] = transport.plane.frame.normal
@@ -511,27 +552,29 @@ class LocalFresnel:
         if max(eikonal, projection) > self.validity_tolerance:
             raise ValueError(
                 f"local single-direction approximation failed: eikonal residual={eikonal:.3g}, "
-                f"longitudinal amplitude={projection:.3g}; use spectral transmission"
+                f"longitudinal amplitude={projection:.3g}; use the spectral treatment"
             )
         cosine = bd.sum(direction * transport.grid.normals, axis=-1)
         if bd.any(lit & (cosine <= 1e-10)):
             raise ValueError(
-                "local transmission requires forward, non-grazing incidence on the surface; "
+                "local Fresnel requires forward, non-grazing incidence on the surface; "
                 f"unsupported relative amplitude={bd.sqrt(weights[cosine <= 1e-10].sum() / total):.3g}"
             )
-        n1, n2 = interface.before.material.n, interface.after.material.n
-        s, pi, pt, dt, ts, tp = _fresnel_basis(
-            direction, transport.grid.normals, n1, n2
+        s, pi, po, do, a_s, a_p, n_o = interaction_basis(
+            direction,
+            transport.grid.normals,
+            n1,
+            n2,
+            interface.branch,
+            self.coefficients,
         )
-        if self.coefficients == "unity":
-            ts, tp = bd.ones_like(ts), bd.ones_like(tp)
-        transmitted = (ts * bd.sum(s * electric, axis=-1))[..., None] * s + (
-            tp * bd.sum(pi * electric, axis=-1)
-        )[..., None] * pt
-        transmitted[~lit] = 0
+        leaving = (a_s * bd.sum(s * electric, axis=-1))[..., None] * s + (
+            a_p * bd.sum(pi * electric, axis=-1)
+        )[..., None] * po
+        leaving[~lit] = 0
         field = ElectromagneticField(
-            ElectricField(transport.grid, spectrum.expansion.wavelength0, transmitted),
-            n2 / Z0 * bd.cross(dt, transmitted),
+            ElectricField(transport.grid, spectrum.expansion.wavelength0, leaving),
+            n_o / Z0 * bd.cross(do, leaving),
         )
         report = LocalTransmissionReport(
             int(keep.sum()),
