@@ -645,6 +645,13 @@ surface again from the same side reuses its transport.
   steep, unlit parts of the chart the response is not smooth, and on the
   plane-hyperboloid lens 30 nodes moved the result by 0.6 % where 12 and 18
   agreed to 2e-4.
+- Light that leaves glass near the critical angle has two further limits. On
+  the exit plane of that lens at R = 20 λ, against the exact plane, the
+  default `outer_nodes=6` (with 12 central nodes) left 0.19 % in the waves
+  leaving below a sine of 0.8, and 18 of each left 0.02 %. The waves beyond
+  `max_sine` = 0.98, nearly parallel to the plane, were 0.8 % of the field on
+  the periodic lattice; they are left out, and widening the band to 0.9995
+  still missed 0.25 %.
 - `reflection_amplitudes(cosine, n1, n2)` in `alternatives/_fresnel.py` is
   the one place a reflecting boundary enters.
 
