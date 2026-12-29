@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from vecdiff._backend import bd, to_numpy
-from vecdiff._printing import block, fan, guarded, sequence, shorten
+from vecdiff._printing import block, fan, guarded, number, sequence, shorten
 from vecdiff.fields import (
     BeamSpectrum,
     ElectricField,
@@ -27,6 +27,7 @@ from vecdiff.fields import (
 from vecdiff.fields.angular_spectrum import angular_spectrum
 from vecdiff.fields.beam_spectrum import footprint
 from vecdiff.fields.beams import _Beam
+from vecdiff.fields.spectrum import ReleasedSpectrum
 from vecdiff.geometry.frames import Frame
 from vecdiff.media.absorption import TRANSPORT, require_transparent
 from vecdiff.propagation import _summary
@@ -60,6 +61,7 @@ class Solution:
     ``bands`` are the heights each element's surface spans where it carries
     light, and ``carriers`` the leg of each element (None where it carries
     nothing away, an identity), which give the automatic windows.
+    ``tolerance`` is that of the sums on a target whose call gives none.
     """
 
     spectra: tuple
@@ -68,6 +70,7 @@ class Solution:
     legs: tuple = ()
     bands: tuple | None = None
     carriers: tuple | None = None
+    tolerance: float | None = None
     _coverage: CoverageEvaluator = field(
         default_factory=CoverageEvaluator, repr=False, compare=False
     )
@@ -163,7 +166,7 @@ class Solution:
             report.grid,
             report,
             method=method,
-            tolerance=tolerance,
+            tolerance=self.tolerance if tolerance is None else tolerance,
             chunk_size=chunk_size,
             threads=threads,
         )
@@ -200,7 +203,7 @@ class Solution:
             report.grid,
             report,
             method=method,
-            tolerance=tolerance,
+            tolerance=self.tolerance if tolerance is None else tolerance,
             chunk_size=chunk_size,
             threads=threads,
         )
@@ -315,16 +318,21 @@ def describe(index, element):
 
 
 def diffracted(last, element, wavelength0):
-    """How far beyond a stop's edge the next leg carries labels: the width
-    the edge's diffraction spreads to on its plane, 6 wavelengths in the
-    medium and three Fresnel widths sqrt(lambda d / n) over the distance d
-    between the planes."""
+    """How far beyond a stop's edge the next leg carries its fan, on the stop's plane.
+
+    The edge's diffraction reaches 6 wavelengths in the medium and three
+    Fresnel widths sqrt(lambda d / n) out on the next plane, a distance d
+    away, and falls slowly from there. Cut at that reach, the field at the
+    focus of a lens of some fifty surfaces was 1 % off, and at ten times it
+    0.02 %: the margin is ten times it, or the stop's radius if less.
+    """
     if not isinstance(last.encounter, Stop):
         return 0.0
     frame = element.surface.frame
     n = last.outgoing.material.n
     distance = abs(float((frame.origin - last.plane.origin) @ last.plane.normal))
-    return 6 * wavelength0 / n + 3 * float(np.sqrt(wavelength0 * distance / n))
+    reach = 6 * wavelength0 / n + 3 * float(np.sqrt(wavelength0 * distance / n))
+    return max(reach, min(10 * reach, last.image))
 
 
 def optical_system(system):
@@ -459,13 +467,31 @@ class Propagator:
     ``lattice`` (a CartesianGrid) is the lattice a beam is carried on, read
     exactly at the preimages; a sampled field brings its own.
 
+    ``tolerance`` is the relative error the sums of each leg may leave in the
+    light it carries, from 1e-13 (what None asks for) up: the method itself
+    is a leading-order model, whose error is seldom below 1e-5, and a
+    meridian carried to 1e-6 costs several times less. The Solution's fields
+    are summed to it too, unless their call gives its own. On the lattice it
+    is the tolerance of the incident sums; the sampling is the lattice's.
+    ``keep`` "all" holds the light of every segment; "last" that of the
+    first and last only, each other one released as soon as the next leg has
+    read it, for long systems whose last field is wanted.
+
     Legs depend on the geometry, the carrier and the incident lattice or
     beam, not on the field: they are prepared once and reused for every
     call with the same ones.
     """
 
     def __init__(
-        self, system=(), *, planes=None, fans=None, realization="auto", lattice=None
+        self,
+        system=(),
+        *,
+        planes=None,
+        fans=None,
+        realization="auto",
+        lattice=None,
+        tolerance=None,
+        keep="all",
     ):
         self.system = optical_system(system)
         check_absorption(self.system.elements)
@@ -486,7 +512,12 @@ class Propagator:
             raise TypeError("lattice must be a CartesianGrid")
         if lattice is not None and realization == "meridian":
             raise ValueError("a lattice carries the beam off the meridian")
+        if tolerance is not None and not 0 < tolerance < 1:
+            raise ValueError("tolerance must lie in (0, 1)")
+        if keep not in ("all", "last"):
+            raise ValueError("keep must be 'all' or 'last'")
         self.realization, self.lattice = realization, lattice
+        self.tolerance, self.keep = tolerance, keep
         self._key, self._legs, self._carrier = None, (), None
         self._path_key, self._path = None, None
         self._beam_input, self._beam_source = None, None
@@ -513,6 +544,8 @@ class Propagator:
             ("planes", f"offsets {sequence(self.planes)} from each vertex"),
             ("fans", "; ".join(f"{i}: {f}" for i, f in enumerate(fans, 1)) or "none"),
             ("legs prepared", str(len(self._legs))),
+            ("tolerance", None if self.tolerance is None else number(self.tolerance)),
+            ("keeps", None if self.keep == "all" else "the first and last segments"),
         ]
         return f"{self.system}\n" + block("Propagator", lines)
 
@@ -543,13 +576,16 @@ class Propagator:
         path = self._orient(system, source, family)
         legs = self._prepare(source, family, path)
         spectra, reports = [source], []
+        options = {} if self.tolerance is None else {"tolerance": self.tolerance}
         for element, leg in zip(path.elements, legs):
             current = spectra[-1]
             if leg is None:
                 # An index-matched surface: the identity, without a cut.
                 spectra.append(current.relabeled(element.outgoing))
                 continue
-            current, report = leg.transmit(self._moved(current, leg))
+            current, report = leg.transmit(self._moved(current, leg), **options)
+            if self.keep == "last":
+                spectra[1:] = [ReleasedSpectrum(s) for s in spectra[1:]]
             spectra.append(current)
             reports.append(report)
         return Solution(
@@ -559,6 +595,7 @@ class Propagator:
             tuple(leg for leg in legs if leg is not None),
             bands=tuple(None if leg is None else leg.band for leg in legs),
             carriers=legs,
+            tolerance=self.tolerance,
         )
 
     @staticmethod

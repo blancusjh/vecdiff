@@ -37,26 +37,50 @@ from vecdiff._printing import (
 )
 from vecdiff.fields.beam_spectrum import BeamSpectrum
 from vecdiff.fields.hankel_spectrum import (
+    PRECISION,
     HankelSpectrum,
     check_coaxial,
     panel_legendre,
+    resolved_phase,
 )
+from vecdiff.fourier.polar import _lagrange, hankel_sum
 from vecdiff.geometry.frames import Frame
 from vecdiff.sampling import PointGrid
 from vecdiff.transport.dyadic import carried, encounter_indices, ray_weights
-from vecdiff.transport.meridian_rays import MeridianRays, half_angle
+from vecdiff.transport.meridian_rays import MeridianRays, UnresolvedRays, half_angle
 from vecdiff.transport.rays import InterfaceMap, RefractedRays
 from vecdiff.transport.report import TransportReport
 
-# Gauss-Legendre panels on the reference plane: 71 nodes per 15 wavelengths
-# of the transmitted medium, and no wider than 10 lambda0 (index below 1.5):
-# where the map compresses, the carried phase can outrun the medium's
-# wavenumber (the meniscus's rim planes need it in air).
-_PLANE_PANEL, _PLANE_NODES = 15.0, 71
+# Gauss-Legendre panels on the reference plane, of 71 nodes. Where the map
+# compresses, the carried phase can outrun the medium's wavenumber (the
+# meniscus's rim planes need it in air): it is bounded by that of no index
+# below 1.5.
+_PLANE_NODES, _LEAST_INDEX = 71, 1.5
+# Sines at which the band of a carried field is measured.
+_PROBES = 256
+
+
+def sums(tolerance):
+    """The precision of the sums that carry a field to ``tolerance``."""
+    return max(0.05 * tolerance, PRECISION)
+
+
+def unseen(tolerance, phase=0.0):
+    """The share of a field's norm that may be left out: half the tolerance.
+
+    Not less than what roundoff leaves where the field is dark (measured):
+    five times the precision of the sums, and a tenth of eps ``phase`` for
+    phases k r known to eps.
+    """
+    return max(0.5 * tolerance, 1e-12, 0.5 * np.finfo(float).eps * phase)
+
+
 # More plane nodes than this means an edge ray almost parallel to the plane.
 _MAX_PLANE_NODES = 50_000_000
 # Rays are traced this many at a time: a RayMap takes about 0.8 kB per ray.
 _BLOCK = 2**16
+# And a field is refined at this many nodes at a time.
+_REFINED = 2**11
 # A sampled incident field is read on rings of this many azimuths. Its weakest
 # orders are dropped while together they hold at most _RING_FLOOR of it, and
 # at most _MAX_ORDERS are kept; what is dropped counts as unsupported in the
@@ -130,6 +154,38 @@ def ring_harmonics(spectrum, plane, radii, measure, *, method="auto"):
     return {
         int(m[j]): tuple(coefficients[:, j, axis] for axis in range(3)) for j in keep
     }, share
+
+
+def _smooth_part(leaving, least, rim):
+    """``leaving(rim)``, or of the largest rim whose rays are a smooth family.
+
+    Past a stop a fan can reach where a surface is read beyond what it was
+    made for, a table past its last point, and its rays are lost one by one.
+    """
+    try:
+        return leaving(rim)
+    except UnresolvedRays:
+        rough, step = rim, (rim - least) / 128
+
+    while True:
+        smooth = rim - step
+        if smooth <= least:
+            return leaving(least)
+        try:
+            found = leaving(smooth)
+            break
+        except UnresolvedRays:
+            rough, step = smooth, 2 * step
+
+    for _ in range(6):
+        middle = (smooth + rough) / 2
+        try:
+            found = leaving(middle)
+            smooth = middle
+        except UnresolvedRays:
+            rough = middle
+
+    return found
 
 
 class MeridianTransport:
@@ -207,50 +263,69 @@ class MeridianTransport:
         )
         if not isinstance(carrier, RefractedRays):
             self._check_carrier(scale)
-        self._rim = self._fan(reach, scale, extent)
+        edge = self._fan(reach, scale, extent)
+        self._rim, self._table, self._rays = _smooth_part(self._leaving, edge / 2, edge)
+        # The heights the surface spans where it carries light, in its frame.
+        heights = to_numpy(self._trace(self._table[0]).surface_height)
+        self.band = (float(heights.min()), float(heights.max()))
+        self.boundary = float(max(0.0, heights.max() - self.map.offset))
         # The fan's edge on the first plane of the family.
         self.edge = float(to_numpy(self._first(bd.asarray([self._rim]))[0])[0])
         self.image = float(self._table[1][-1])
-        self._edges = self._panels()
-        if self._count > _MAX_PLANE_NODES:
-            raise ValueError(
-                f"the carried fan's image reaches {self.image / wavelength0:.3g} "
-                "wavelengths: its edge rays leave nearly parallel to the plane; "
-                "bound the fan with a window"
-            )
-        self._rays = self._tabulate(self.map, self._table)
         u = self.image * (np.arange(1024) + 0.5) / 1024
         columns = self._rays.table(bd.asarray(u))
         reached = self._trace(columns[:, 4]).output[:, 0]
         self.residual = float(bd.max(bd.abs(reached - columns[:, 2])))
 
-    def _panels(self):
-        """Panel edges, as output radii: no panel is wider than _PLANE_PANEL
-        wavelengths on the output plane, nor on the input plane."""
-        radii, image, start = self._table
-        widths = [
-            _PLANE_PANEL * self.wavelength0 / max(n, 1.5)
-            for n in (self.outgoing.material.n, self.map.n_incident)
-        ]
-        steps = np.maximum(np.diff(image) / widths[0], np.diff(start) / widths[1])
-        steps += (image[0] / widths[0]) / len(steps)
-        passed = np.r_[0.0, np.cumsum(steps)]
-        count = max(1, int(np.ceil(passed[-1])))
+    def _panels(self, lit=None, incident=1.0, band=1.0, tolerance=PRECISION):
+        """Panel edges, in the parameter of the outgoing rays.
+
+        The rays up to the incoming radius ``lit`` carry the light, whose
+        plane waves reach the sine ``incident``, and the spectrum is formed
+        up to the sine ``band``. Over a panel the carried field turns by the
+        map's phase and the incident field's, at most by a wave of either
+        medium per wavelength, and the Bessel functions by the band's.
+        """
+        radii, image, start, path = self._table
+        if lit is not None and lit < radii[-1]:
+            grid = np.linspace(0.0, lit, len(radii))
+            image, start, path = (
+                np.interp(grid, radii, a) for a in (image, start, path)
+            )
+            radii = grid
+        k0 = 2 * np.pi / self.wavelength0
+        k_out, k_in = k0 * self.outgoing.material.n, k0 * self.map.n_incident
+        out, across = np.diff(image), np.diff(start)
+        turned = k0 * np.abs(np.diff(path)) + incident * k_in * across
+        steepest = np.maximum(
+            max(k_out, _LEAST_INDEX * k0) * out, max(k_in, _LEAST_INDEX * k0) * across
+        )
+        turned = np.minimum(turned, steepest)
+        turned = np.maximum(turned + band * k_out * out, 2 * incident * k_in * across)
+        passed = np.r_[0.0, np.cumsum(turned)]
+        phase = 2 * resolved_phase(_PLANE_NODES, tolerance)
+        count = max(1, int(np.ceil(passed[-1] / phase)))
+        if count * _PLANE_NODES > _MAX_PLANE_NODES:
+            raise ValueError(
+                f"the carried fan's image reaches {self.image / self.wavelength0:.3g} "
+                "wavelengths: its edge rays leave nearly parallel to the plane; "
+                "bound the fan with a window"
+            )
         rho = np.interp(np.linspace(0, passed[-1], count + 1), passed, radii)
-        # The same edges in the parameter of the outgoing rays.
-        u = (rho * (image[-1] / radii[-1]) + np.interp(rho, radii, image)) / 2
-        u[0], u[-1] = 0.0, image[-1]
-        return u
+        scale = self.image / self._table[0][-1]
+        u = (rho * scale + np.interp(rho, radii, image)) / 2
+        u[0] = 0.0
+        return np.minimum(u, self.image)
 
     @property
     def _nodes(self):
-        """(u, weights) of the quadrature over the outgoing rays."""
-        return panel_legendre(self._edges, _PLANE_NODES)
+        """(u, weights) of a quadrature that carries any light of the fan."""
+        return panel_legendre(self._panels(), _PLANE_NODES)
 
     @property
     def _count(self):
         """How many nodes the quadrature has."""
-        return (len(self._edges) - 1) * _PLANE_NODES
+        return (len(self._panels()) - 1) * _PLANE_NODES
 
     @property
     def radius(self):
@@ -310,10 +385,13 @@ class MeridianTransport:
 
         if rim <= self._rim:
             return self._rays
-        table = np.linspace(0.0, rim, 4097)
-        return self._tabulate(
-            map, (table, to_numpy(self._trace(table, map).output)[:, 0])
-        )
+
+        def leaving(rim):
+            table = np.linspace(0.0, rim, 4097)
+            image = to_numpy(self._trace(table, map).output)[:, 0]
+            return self._tabulate(map, (table, image))
+
+        return _smooth_part(leaving, self._rim, rim)
 
     def _tabulate(self, map, table):
         """The rays leaving along ``map``: ``table`` holds radii and their images."""
@@ -585,7 +663,11 @@ class MeridianTransport:
                 )
             edge = float(extent)
 
-        table = np.linspace(0.0, edge, 4097)
+        return float(edge)
+
+    def _leaving(self, rim):
+        """(rim, (radii, image, start, path), MeridianRays) of the rays up to it."""
+        table = np.linspace(0.0, rim, 4097)
         rays = self._trace(table)
         image, start = (to_numpy(a)[:, 0] for a in (rays.output, rays.start))
 
@@ -594,13 +676,8 @@ class MeridianTransport:
                 "the meridian map folds or crosses the axis inside the carried fan"
             )
 
-        self._table = (table, image, start)
-        heights = to_numpy(rays.surface_height)
-        # The heights the surface spans where it carries light, in its frame.
-        self.band = (float(heights.min()), float(heights.max()))
-        self.boundary = float(max(0.0, heights.max() - self.map.offset))
-
-        return float(edge)
+        table = (table, image, start, to_numpy(rays.path))
+        return rim, table, self._tabulate(self.map, table)
 
     def _invert(self, u, map, table, scale):
         """Incoming radii of outgoing parameters u = (scale radius + image) / 2:
@@ -655,11 +732,14 @@ class MeridianTransport:
 
         return weight[:, None, None] * bd.stack(columns, axis=-1)[:, :2]
 
-    def transmit(self, incident, *, method="auto"):
+    def transmit(self, incident, *, method="auto", tolerance=None):
         """(HankelSpectrum of the outgoing region on the output plane, TransportReport).
 
         The outgoing region is the transmitted one, or for a reflected leg
-        the incident one, the field travelling back.
+        the incident one, the field travelling back. ``tolerance`` is the
+        relative error the sums may leave in the carried field (None: about
+        1e-13). It sets how many rays and plane waves carry it: those that
+        hold the light, sampled as densely as its band asks.
         """
         from vecdiff.fields.spectrum import PlaneSpectrum
 
@@ -667,10 +747,168 @@ class MeridianTransport:
             raise ValueError(
                 "incident field must live in the encounter's incident region"
             )
+        tolerance = PRECISION if tolerance is None else float(tolerance)
+        if not 0 < tolerance < 1:
+            raise ValueError("tolerance must lie in (0, 1)")
+        tolerance = max(tolerance, PRECISION)
 
+        lit, sine = float(self._table[0][-1]), 1.0
+        if isinstance(incident, (BeamSpectrum, HankelSpectrum)):
+            sine = min(incident.band, 1.0)
+            start = self._table[2]
+            reach = incident.light_radius(
+                self.plane, float(start[-1]), unseen(tolerance)
+            )
+            lit = min(lit, float(np.interp(reach, start, self._table[0])))
+        elif not isinstance(incident, PlaneSpectrum):
+            raise TypeError(
+                "axisymmetric transport takes a beam, a plane spectrum or a "
+                "transmitted Hankel field"
+            )
+
+        band, coarse = self._band(lit, sine), None
+        while True:
+            edges = self._panels(lit, sine, band, tolerance)
+            nodes, widths = panel_legendre(edges, _PLANE_NODES)
+            if coarse is None:
+                radius, weights, carried, share = self._carry(
+                    incident, nodes, widths, method, tolerance
+                )
+            else:
+                radius, weights, carried = self._refined(*coarse, nodes, widths)
+            held = (edges, radius, carried)
+            radius, weights, carried, found, wider, resolved = self._occupied(
+                radius, weights, carried, band, tolerance
+            )
+            if found:
+                break
+            # A field its panels resolve is read off them, not carried again.
+            band, coarse = wider, held if resolved else None
+
+        field = HankelSpectrum(
+            self.plane,
+            self.outgoing,
+            self.wavelength0,
+            radius,
+            weights,
+            carried,
+            self.direction,
+            band=found,
+            precision=sums(tolerance),
+        )
+        return field, TransportReport(share, 0, self.residual, tuple(sorted(carried)))
+
+    def _band(self, lit, incident):
+        """A sine that bounds the plane waves of light carried up to ``lit``:
+        where the map stretches or turns it, the incident light's and its own."""
+        radii, image, start, path = self._table
+        inside = radii[:-1] < lit
+        k0 = 2 * np.pi / self.wavelength0
+        turned = k0 * np.abs(np.diff(path))
+        turned += incident * k0 * self.map.n_incident * np.diff(start)
+        slope = turned[inside] / np.diff(image)[inside]
+        return min(1.0, float(slope.max()) / (k0 * self.outgoing.material.n))
+
+    def _occupied(self, radius, weights, carried, band, tolerance):
+        """The nodes and the band that hold a carried field, to the tolerance.
+
+        Returns (radius, weights, carried, sine, wider, resolved): the nodes up
+        to the radius beyond which the field is dark, and the sine beyond which
+        its spectrum is. The sine is None where ``band`` does not hold the
+        field, or the nodes do not resolve it, and ``wider`` is then the band
+        to try next.
+        """
+        k = 2 * np.pi * self.outgoing.material.n / self.wavelength0
+        dark = unseen(tolerance, k * float(radius[-1])) ** 2
+        columns = bd.stack([c for pair in carried.values() for c in pair], -1)
+        density = bd.sum(bd.abs(columns) ** 2, -1) * radius
+        power = to_numpy(density * weights).reshape(-1, _PLANE_NODES).sum(1)
+        total = float(power.sum())
+        if total <= 0:
+            return radius, weights, carried, band, band, True
+        beyond = np.cumsum(power[::-1])[::-1]
+        last = max(1, int(np.sum(beyond > dark * total)))
+        keep = slice(0, last * _PLANE_NODES)
+        # A field cut off with density d at the edge leaves about
+        # d / (pi (kappa - kappa_e)) beyond a wavenumber kappa.
+        wider = band + float(density[keep][-1]) / (np.pi * dark * total * k)
+        wider = max(1.5 * band, wider)
+        wider = wider if wider < 0.8 else 1.0
+        if last < len(power):
+            radius, weights, columns = radius[keep], weights[keep], columns[keep]
+            carried = {m: (a[keep], b[keep]) for m, (a, b) in carried.items()}
+        if band < 1:
+            # The last Legendre coefficients of each panel: what the nodes miss.
+            x, w = np.polynomial.legendre.leggauss(_PLANE_NODES)
+            degree = np.arange(_PLANE_NODES - 4, _PLANE_NODES)
+            tail = np.polynomial.legendre.legvander(x, degree[-1])[:, degree]
+            tail = tail * w[:, None] * np.sqrt(degree + 0.5)
+            panels = to_numpy(columns).reshape(last, _PLANE_NODES, -1)
+            missed = np.einsum("njc,jd->ndc", panels, tail)
+            missed = np.sum(np.abs(missed) ** 2, axis=(1, 2))
+            size = to_numpy(radius * weights).reshape(last, -1).sum(1) / 2
+            if float(missed @ size) > dark * total:
+                return radius, weights, carried, None, wider, False
+
+        sines = band * (np.arange(_PROBES) + 0.5) / _PROBES
+        kappa = k * sines
+        orders = [m + s for m in carried for s in (1, -1)]
+        spectrum = hankel_sum(
+            columns * (radius * weights)[:, None],
+            radius,
+            bd.asarray(kappa),
+            order=orders,
+            tolerance=sums(tolerance),
+        )
+        # As if the density at each sine filled the whole band.
+        density = to_numpy(bd.sum(bd.abs(spectrum) ** 2, -1)) * kappa * kappa[-1]
+        occupied = np.flatnonzero(density > dark * total)
+        found = int(occupied[-1]) + 2 if len(occupied) else 1
+        if found >= 0.95 * _PROBES:
+            return radius, weights, carried, 1.0 if band >= 1 else None, wider, True
+        return radius, weights, carried, band * found / _PROBES, wider, True
+
+    def _refined(self, edges, radius, carried, nodes, widths):
+        """A carried field at other ``nodes``: (radii, weights, {m: (E+, E-)}).
+
+        It is the polynomial through its values on each panel of ``edges``.
+        """
+        x, w = np.polynomial.legendre.leggauss(_PLANE_NODES)
+        barycentric = (-1.0) ** np.arange(_PLANE_NODES) * np.sqrt((1 - x**2) * w)
+        held = [c for pair in carried.values() for c in pair]
+        held = to_numpy(bd.stack([radius + 0j, *held], -1))
+        held = held.reshape(len(edges) - 1, _PLANE_NODES, -1)
+        panel = np.searchsorted(edges, nodes, side="right") - 1
+        panel = np.clip(panel, 0, len(edges) - 2)
+        local = 2 * (nodes - edges[panel]) / np.diff(edges)[panel] - 1
+        values = np.empty((len(nodes), held.shape[-1]), complex)
+        for start in range(0, len(nodes), _REFINED):
+            part = slice(start, start + _REFINED)
+            basis = _lagrange(local[part], x, barycentric)
+            values[part] = np.einsum("nk,nkc->nc", basis, held[panel[part]])
+        columns = bd.asarray(values)
+        weights = bd.concatenate(
+            [
+                bd.asarray(widths[start : start + _BLOCK])
+                * self._rays.table(bd.asarray(nodes[start : start + _BLOCK]))[:, 3]
+                for start in range(0, len(nodes), _BLOCK)
+            ]
+        )
+        return (
+            columns[:, 0].real,
+            weights,
+            {
+                m: (columns[:, 2 * i + 1], columns[:, 2 * i + 2])
+                for i, m in enumerate(carried)
+            },
+        )
+
+    def _carry(self, incident, nodes, widths, method, tolerance):
+        """The incident field carried along the rays ``nodes`` of quadrature
+        ``widths``: radii and weights on the output plane, {m: (E_x + i E_y,
+        E_x - i E_y)}, and the relative amplitude the rays do not hold."""
         # Each node's ray comes from the table, and its image is the radius the
         # field is given at: the table's error moves the node, not the phase.
-        nodes, widths = self._nodes
         blocks = []
         for start in range(0, len(nodes), _BLOCK):
             part = slice(start, start + _BLOCK)
@@ -709,11 +947,11 @@ class MeridianTransport:
             # leg's, which follow the light and may be those turned over.
             own = incident.beam.frame if hasattr(incident, "beam") else incident.frame
             harmonics, power = incident.harmonics(
-                Frame(self.plane.origin, own.basis), radii
+                Frame(self.plane.origin, own.basis), radii, tolerance=sums(tolerance)
             )
             if float(own.normal @ self.plane.normal) < 0:
                 harmonics = turned_over(harmonics)
-        elif isinstance(incident, PlaneSpectrum):
+        else:
             harmonics, share = ring_harmonics(
                 incident, self.plane, radii, measure, method=method
             )
@@ -725,11 +963,6 @@ class MeridianTransport:
             lattice = incident.propagate(0.0).electric.values
             power = float(bd.sum(abs(lattice) ** 2)) * float(
                 np.prod([float(d) for d in incident.grid.spacing])
-            )
-        else:
-            raise TypeError(
-                "axisymmetric transport takes a beam, a plane spectrum or a "
-                "transmitted Hankel field"
             )
 
         held = (
@@ -750,15 +983,4 @@ class MeridianTransport:
             )
             carried[m] = (radial + 1j * azimuthal, radial - 1j * azimuthal)
 
-        field = HankelSpectrum(
-            self.plane,
-            self.outgoing,
-            self.wavelength0,
-            image,
-            weights,
-            carried,
-            self.direction,
-        )
-        report = TransportReport(unsupported, 0, self.residual, tuple(sorted(carried)))
-
-        return field, report
+        return image, weights, carried, unsupported

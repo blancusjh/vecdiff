@@ -2,9 +2,12 @@
 
 import numpy as np
 
-from vecdiff._backend import bd
+from vecdiff._backend import bd, to_numpy
 from vecdiff.fields.spectrum import Spectrum, summation
 from vecdiff.fourier.polar import hankel_sum
+
+# Radii at which a beam's light on a plane is measured.
+_PROBES = 512
 
 
 def footprint(beam, plane):
@@ -50,7 +53,34 @@ class BeamSpectrum(Spectrum):
         options = summation(method, tolerance, chunk_size, threads)
         return self.beam.evaluate(grid, **options)
 
-    def harmonics(self, plane, radii):
+    @property
+    def band(self):
+        """The largest sine of the beam's plane waves."""
+        return float(np.sin(self.beam._theta_max()))
+
+    def light_radius(self, plane, limit, share):
+        """A radius of ``plane`` beyond which at most ``share`` of the field lies.
+
+        The field is read at a few hundred radii, out to twice the beam's
+        geometric footprint and on until its outer fifth is dark. What
+        roundoff leaves there, phases k r known to eps, counts as dark.
+        """
+        k = 2 * np.pi * self.region.material.n / self.wavelength0
+        probe = min(limit, 2 * footprint(self.beam, plane))
+        while True:
+            radii = probe * (np.arange(_PROBES) + 0.5) / _PROBES
+            harmonics, _ = self.harmonics(plane, bd.asarray(radii))
+            density = radii * to_numpy(
+                sum(sum(bd.abs(c) ** 2 for c in parts) for parts in harmonics.values())
+            )
+            beyond = np.cumsum(density[::-1])[::-1]
+            dark = max(share, 0.5 * np.finfo(float).eps * k * probe)
+            lit = int(np.sum(beyond > dark**2 * beyond[0]))
+            if lit < 0.8 * _PROBES or probe >= limit:
+                return min(limit, probe * (lit + 1) / _PROBES)
+            probe = min(limit, 2 * probe)
+
+    def harmonics(self, plane, radii, *, tolerance=1e-13):
         """{m: (E_rho, E_phi, E_z)} at radii on a plane across the axis, and |E|² on it.
 
         The azimuth is measured from the beam frame's u axis. Each order is a
@@ -84,7 +114,9 @@ class BeamSpectrum(Spectrum):
         if not columns:
             return {}, 0.0
 
-        values = hankel_sum(bd.stack(columns, -1), k * sine, radii, order=orders)
+        values = hankel_sum(
+            bd.stack(columns, -1), k * sine, radii, order=orders, tolerance=tolerance
+        )
         harmonics = {}
 
         for index, m in enumerate(density):

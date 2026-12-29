@@ -27,6 +27,12 @@ _FIRST_PANELS, _MAX_ROUNDS = 8, 48
 # still fall: below _PLATEAU, a tail that one bisection does not lower by
 # _FALL is the roundoff of the samples (a tabulated surface is that smooth).
 _PLATEAU, _FALL = 1e-9, 1.5
+# A surface splined through thousands of knots takes about a panel for each.
+_MAX_PANELS = 2**14
+
+
+class UnresolvedRays(ValueError):
+    """The rays leaving a plane are not a smooth family: some are lost."""
 
 
 class PanelTable:
@@ -35,7 +41,8 @@ class PanelTable:
     ``sample(u)`` gives the functions at increasing u (M,) as columns
     (M, C), and ``tolerance`` (C,) the size of the last coefficients at which
     a panel is resolved. ``residual`` is the largest tail kept, in units of
-    its tolerance.
+    its tolerance. Values that are not finite, or that no refinement
+    resolves, raise UnresolvedRays.
     """
 
     def __init__(self, sample, top, tolerance):
@@ -55,6 +62,13 @@ class PanelTable:
         for level in range(_MAX_ROUNDS):
             u = (lo + hi)[:, None] / 2 + (hi - lo)[:, None] / 2 * nodes
             values = sample(u.ravel()).reshape(len(lo), _NODES, -1)
+            if not np.isfinite(values).all() or len(lo) > _MAX_PANELS:
+                raise UnresolvedRays(
+                    "the rays leaving the plane are not a smooth family: some are "
+                    "lost near the edge of the fan, or the surface is rough there "
+                    "(a table read beyond its last point); bound the fan with a "
+                    "window, a Stop or the surface's edge"
+                )
             series = np.einsum("jk,pkc->pjc", transform, values)
             tail = np.max(np.abs(series[:, -3:]).max(axis=1) / tolerance, axis=1)
             size = np.max(np.abs(values).max(axis=(0, 1)) / tolerance)

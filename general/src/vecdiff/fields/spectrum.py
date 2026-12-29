@@ -194,6 +194,48 @@ class Spectrum(ABC):
         """The same field, attributed to another region of the same material."""
 
 
+class ReleasedSpectrum(Spectrum):
+    """The place of a segment whose light was carried on and not kept.
+
+    It knows its region, wavelength, plane and direction; its field needs
+    the light carried again with ``keep="all"``.
+    """
+
+    def __init__(self, spectrum):
+        self.region, self.wavelength0 = spectrum.region, spectrum.wavelength0
+        self.direction, self._plane = spectrum.direction, spectrum.plane
+
+    @property
+    def grid(self):
+        raise ValueError(_RELEASED)
+
+    @property
+    def plane(self):
+        return self._plane
+
+    def _size(self):
+        return "not kept"
+
+    def __str__(self):
+        return repr(self)
+
+    def evaluate(
+        self, grid, *, method="auto", tolerance=None, chunk_size=None, threads=None
+    ):
+        raise ValueError(_RELEASED)
+
+    def relabeled(self, region):
+        clone = ReleasedSpectrum(self)
+        clone.region = region
+        return clone
+
+
+_RELEASED = (
+    "the light of this segment was not kept: carry it with "
+    "Propagator(..., keep='all') to read it"
+)
+
+
 def _decay_fold(g, k, points):
     """(g, Re k) with the decay of complex wavevectors folded into g, or None.
 
