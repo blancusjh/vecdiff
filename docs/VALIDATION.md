@@ -99,7 +99,8 @@ of these identities.
 ## Nonspherical lenses
 
 ```sh
-.venv/bin/python validation/nonspherical_lenses.py   # about seven minutes
+.venv/bin/python validation/nonspherical_lenses.py          # every study
+.venv/bin/python validation/nonspherical_lenses.py oblique  # or one of them
 ```
 
 `vecdiff_validation.revolution.solve_path` is a Maxwell reference for smooth
@@ -108,12 +109,13 @@ interface radiate the light of either side, and their currents follow from the
 continuity of tangential E and H by least squares, without Fresnel
 coefficients, rays or tangent planes. It solves one interface at a time, so it
 gives the light of one path, as the library does, without the internal
-reflections and the rim that a closed-body solver adds. It takes linearly
-polarized light on the axis, and the light must fade before the chart's
+reflections and the rim that a closed-body solver adds. It takes light along
+the axis or oblique, order by azimuthal order, and the light must fade before the chart's
 `aperture` (`edge` reports what reaches it). On a ball it matches the Debye
 terms 0 and 1 to about 1 × 10⁻⁹ at R = 20 and 40 λ0. On every lens below, the
 jump it leaves in tangential E and H between the fitted points is under
-5 × 10⁻⁷ of the field. At R = 80 λ0 it takes about ten seconds.
+5 × 10⁻⁷ of the field. At R = 80 λ0 it takes about ten seconds. For light tilted by 10° on the
+ball it matches Debye term 1 to 5 × 10⁻⁶ at R = 10 λ0.
 
 The lenses (`nonspherical.LENSES`) have n = 1.5 and scale with R. They are lit
 by a Gaussian beam of waist 0.2 R. Relative L2 error of complex E on a disc
@@ -143,8 +145,65 @@ differs from the spectral route by 1.2e-2, 3.9e-3, 1.9e-3 and 1.1e-3 at
 R = 10, 20, 40 and 80 λ0. Both apply Fresnel on the tangent plane, so this
 agreement does not test that step; the table does, on surfaces of revolution.
 
-Limits: one index, axial light, waist 0.2 R, two refractions. Below R ≈ 7 λ0
-this beam does not fade within the lenses, so the reference is not valid there.
+Below R ≈ 7 λ0 this beam does not fade within the lenses, so the reference is
+not valid there.
+
+**Oblique light** (`oblique`). The beam is tilted about the first vertex and
+polarized halfway between the plane of incidence and its normal. Range of the
+error of E over the four lenses:
+
+| Tilt | Route | R = 10 λ0 | 20 | 40 |
+|---|---|---|---|---|
+| 10° | spectral | 5.7e-4 to 1.7e-3 | 1.7e-4 to 2.0e-4 | 7.1e-5 to 9.4e-5 |
+| | eikonal | 7.3e-3 to 1.2e-2 | 2.9e-3 to 5.6e-3 | 1.4e-3 to 2.8e-3 |
+| 20° | spectral | 1.7e-3 to 4.7e-3 | 6.1e-4 to 1.5e-3 | 1.3e-4 to 3.7e-4 |
+| | eikonal | 1.1e-2 to 1.5e-2 | 5.1e-3 to 7.1e-3 | 2.4e-3 to 4.1e-3 |
+
+**Other indices** (`indices`), light on the axis, curvatures scaled to keep
+about the same power. Error of E:
+
+| Lens | Route | R = 10 λ0 | 20 | 40 |
+|---|---|---|---|---|
+| hyperboloid, n = 1.33 | spectral | 1.5e-3 | 2.1e-4 | 6.1e-5 |
+| | eikonal | 1.3e-2 | 4.4e-3 | 2.0e-3 |
+| hyperboloid, n = 2 | spectral | 5.5e-4 | 4.8e-5 | 2.2e-5 |
+| | eikonal | 5.8e-3 | 2.6e-3 | 1.3e-3 |
+| hyperboloid, n = 3.5 | spectral | 8.0e-4 | 3.7e-5 | 1.4e-5 |
+| | eikonal | 5.5e-3 | 1.8e-3 | 7.6e-4 |
+| even asphere, n = 2 | spectral | 2.2e-4 | 1.0e-4 | 5.0e-5 |
+| | eikonal | 8.2e-3 | 3.9e-3 | 1.9e-3 |
+| even asphere, n = 1.5 in water | spectral | 6.5e-5 | 3.1e-5 | 1.6e-5 |
+| | eikonal | 2.5e-3 | 1.2e-3 | 5.9e-4 |
+
+**Finite edges** (`edges`). `revolution.solve_body` solves the whole closed
+lens, its cylindrical rim included, with edges rounded to a fraction of a
+wavelength. On a ball it matches Mie's total field to 3 × 10⁻¹⁰, and with a
+dim rim it equals the sum of the paths with 0, 2 and 4 internal reflections to
+7 × 10⁻⁵. The routes' field is the path through faces with `edge=`, plus the
+light that passes beside the lens (`nonspherical.compare_edges`). The lenses
+end at 0.6 R and sit in water, which holds the internal reflections near 0.4 %
+of the light. Error of E over a disc 2 R behind the lens, range over R = 10,
+20 and 40 λ0 and two lenses (plane–hyperboloid, even asphere):
+
+| Amplitude at the rim, of the peak | Eikonal, no edge | Eikonal | Spectral |
+|---|---|---|---|
+| 0.3 % | 0.5 to 0.6 % | 0.4 to 0.6 % | 0.4 to 0.5 % |
+| 1.8 % | 2.1 to 3.2 % | 1.4 to 2.1 % | 1.2 to 2.0 % |
+| 24 % | 32 to 39 % | 11 to 21 % | 9 to 20 % |
+
+The spectral column was run with the edges of pull request 29, on a lattice
+spaced 0.33 λ0. A spacing of 0.42 λ0 is too coarse at R = 10 λ0: it gives 1.1 %
+instead of 0.4 % at the dimmest rim, and `omitted_modal_l2` in the report shows
+it (0.019, against 0.0013 at 0.36 λ0).
+
+An edge in the
+path removes 35 to 70 % of the error when the rim is brightly lit, but
+what is left is large, falls slowly with size and is similar in both
+routes: most of it belongs to the model, in which an edge scatters nothing and light
+that meets the side of the lens is lost. The side is part of it: a hyperboloid
+with a wall 0.08 R long instead of 0.24 R has 5 % instead of 15 % at R = 20 λ0
+and 24 % at the rim, though 8 % against 11 % at 40 λ0. Trust either route
+with an edge only to roughly the amplitude of the light at the rim.
 
 **Angular nodes of `SpectralFresnel`.** These runs use `nodes=12`, not the
 default 18. The partial waves that the treatment interpolates between also
