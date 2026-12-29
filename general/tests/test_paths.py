@@ -547,7 +547,7 @@ def test_a_cassegrain_images_a_collimated_beam_on_its_focus():
 def flux(field):
     """Power through a plane grid, in W: the irradiance summed over its cells."""
     irradiance = host(o.observables.irradiance(field))
-    return float(irradiance.sum() * np.prod(field.grid.spacing))
+    return float(irradiance.sum() * np.prod(host(field.grid.spacing)))
 
 
 def power_deficit(scale):

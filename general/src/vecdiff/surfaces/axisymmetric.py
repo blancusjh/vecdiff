@@ -42,7 +42,7 @@ class AxisymmetricSurface(GraphSurface):
         return bd.asarray(self.slope_function(bd.asarray(radius)), dtype=float)
 
     def height(self, xy):
-        return self.sag(bd.linalg.norm(xy, axis=-1))
+        return self.sag(bd.linalg.norm(bd.asarray(xy, dtype=float), axis=-1))
 
     def gradient(self, xy):
         xy = bd.asarray(xy, dtype=float)

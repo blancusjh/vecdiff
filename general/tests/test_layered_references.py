@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import vecdiff as o
 from numpy.testing import assert_allclose
+from vecdiff._backend import device_copy
 from vecdiff.observables.diagnostics import interface_residuals
 from vecdiff.references import InfiniteCylinder, LayeredSphere, MieSphere
 from vecdiff.references.cylinder import _basis as _cylinder_basis
@@ -157,7 +158,9 @@ def _surface_jump(solver, sphere, normal):
     surface = grid(host(sphere.center) + sphere.radius * normal)
     outer = solver.evaluate(surface, side="exterior")
     inner = solver.evaluate(surface, side="interior")
-    scale = np.abs(solver.incident.evaluate(surface).electric.values).max()
+    # The solver holds its incident light on the host.
+    incident = device_copy(solver.incident).evaluate(surface)
+    scale = np.abs(incident.electric.values).max()
     electric = np.cross(normal, outer.electric.values - inner.electric.values)
     magnetic = Z0 * np.cross(normal, outer.magnetic - inner.magnetic)
     return max(np.abs(electric).max(), np.abs(magnetic).max()) / scale
@@ -252,11 +255,11 @@ def test_axial_beam_projects_through_its_harmonics_as_through_the_grid(
             np.abs(np.concatenate(c)).max() for c in solver.coefficients.values()
         )
 
-    def no_grid(radius):
+    def no_grid(self, radius):
         raise AssertionError("an axial centre needs no direction grid")
 
     with monkeypatch.context() as patch:
-        patch.setattr(beam, "quadrature", no_grid)
+        patch.setattr(type(beam), "quadrature", no_grid)
         axial = build()
         patch.setattr(mie, "_TABLE", 0)
         rows = build()

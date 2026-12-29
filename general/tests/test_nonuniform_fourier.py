@@ -5,6 +5,7 @@ import sys
 
 import numpy as np
 import pytest
+import vecdiff as o
 from numpy.polynomial.legendre import leggauss
 from numpy.testing import assert_allclose
 from vecdiff import fourier
@@ -209,7 +210,8 @@ def test_direct_sum_of_real_coordinates_equals_the_complex_phase():
     q = random.normal(size=(70, 3)) * 3
     g = random.normal(size=(50, 2)) + 1j * random.normal(size=(50, 2))
     for sign in (-1, 1):
-        expected = phase_factor(x.astype(complex), q.astype(complex), sign=sign) @ g
+        phase = phase_factor(x.astype(complex), q.astype(complex), sign=sign)
+        expected = phase @ o.backend.bd.asarray(g)
         actual = NUFFT(g, x, q, sign=sign, method="direct", chunk_size=16)
         assert_allclose(actual, expected, rtol=0, atol=1e-14 * np.abs(g).sum())
 
