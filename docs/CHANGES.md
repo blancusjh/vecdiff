@@ -53,7 +53,10 @@ who knew the API of that time. Built from `git log ac10128..HEAD` and
 
 - **One method.** `Propagator` is the eikonal–angular-spectrum transport and
   nothing else; wave transport is `alternatives.WavePropagator`, which refuses
-  edges, stops and reflections. An unknown keyword raises.
+  edges and stops. An unknown keyword raises.
+- **Wave transport reflects.** `alternatives.WavePropagator` carries
+  `system.Reflection` elements with both treatments, whose `reflect` method
+  stands beside `transmit`; their reports gain `radiated_power_fraction`.
 - **`Solution.field` returns E and H** (an `ElectromagneticField`); the
   pipeline's `field` returned E. `Solution.electric` returns E alone.
 - **Coverage default "complete"** (the pipeline's was "reduced"): points in

@@ -100,7 +100,29 @@ of these identities.
 
 These records check the other method, `alternatives.WavePropagator`, and
 its pieces. Their numbers are carried from the runs recorded in
-`validation/reference_data/`.
+`validation/reference_data/`, except the reflections, which are measured by
+the tests.
+
+### Reflection
+
+`general/tests/test_wave_reflection.py`: several waves at a plane against
+`scatter_plane` (1e-12 from air; 7e-5 from glass, where the direction nodes
+interpolate across the critical angle), an ideal mirror's vanishing tangential
+E, an absorbing medium behind, the ghost of a plate against its product of
+coefficients (1e-11), and Gaussian beams of waist R / 8 on a sphere of index
+1.5 against single Debye terms (relative error of E):
+
+| Case | Treatment | R = 10 λ | 20 λ | 40 λ | 80 λ |
+|---|---|---|---|---|---|
+| External reflection (term 0) | spectral | 0.68 % | 0.011 % | 0.0029 % | |
+| External reflection (term 0) | local | refused | 1.4 % | 0.63 % | 0.30 % |
+| In, reflected once inside, out (term 2) | spectral | 28 % | 1.0 % | 0.036 % | 0.0040 % |
+| In, reflected once inside, out (term 2) | local | refused | 1.6 % | 0.41 % | 0.38 % |
+
+The local treatment refuses beams too narrow for one direction per point, and
+levels off on the path through a focus. On a paraboloidal mirror the field in
+the focal plane differs from the eikonal method's by 1.5, 0.76 and 0.38 %
+(spectral, R = 40, 80, 160 λ), halving as the size doubles.
 
 ### Focal regression
 
