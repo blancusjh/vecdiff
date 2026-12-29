@@ -250,7 +250,7 @@ The leg needs a surface's Hessian, and every built-in surface declares one.
   - None carries every supported ray, within a stop's hole or a face's edge;
   - `(start, end)` rolls them off between those incidence angles, in degrees;
   - a callable receives the `RayMap` (its `label` is the ray's point on the first plane, so a fan can roll off along the input radius).
-- **The default fan.** With `fans=None` a leg carries every ray the surface supports. On the meridian a fan that the surface never closes (a plane under a collimated beam) ends where the incident beam does, twice its footprint on the plane; a stop or an edge ends it at its radius. After a stop the next leg also carries the light the stop's edge diffracts, 6 λ0/n plus three Fresnel widths √(λ0 d / n) beyond the edge on a plane at distance d.
+- **The default fan.** With `fans=None` a leg carries every ray the surface supports. On the meridian a fan that the surface never closes (a plane under a collimated beam) ends where the incident beam does, twice its footprint on the plane; a stop or an edge ends it at its radius. After a stop the next leg also carries the light the stop's edge diffracts: ten times 6 λ0/n plus three Fresnel widths √(λ0 d / n) beyond the edge on a plane at distance d, but no more than the stop's radius where that is less.
 - **Fans and hard pupils.** A hard pupil's result depends on the fan, so report it with results. A hard cut at the fan's edge diffracts: 0.14182 % on the vertex plane and 0.01729 % on the rim plane, against 0.14177 % and 0.01524 % tapered. A taper that closes before the surface stops supporting the carrier removes that edge.
 
 The numbers in this section are carried from the regression table
@@ -271,17 +271,29 @@ If every surface is a surface of revolution about the beam's axis (coaxial `Plan
 
 - **One meridian per azimuthal order.** Each order m of the beam is carried along one meridian, by the same `InterfaceMap` and dyadic as the lattice leg.
 - **Hankel spectra.** E_x ± i E_y of order m leave as Hankel spectra of orders m ± 1, and E_z follows from transversality. The output is a `fields.HankelSpectrum`.
-- **Cost.** Circular, linear, radial and azimuthal states are one or two orders. The cost grows linearly with the aperture instead of quadratically: the manuscript's aplanatic sphere at 1000 λ0 takes 1.1–1.4 s (the archived prototype: 64 s).
+- **Cost.** Circular, linear, radial and azimuthal states are one or two orders. The cost grows linearly with the aperture instead of quadratically: the manuscript's aplanatic sphere at 1000 λ0 takes about a second (the archived prototype: 64 s), and a system costs the sum of its legs.
 - **Mirrors on the axis.** A reflection on the axis turns the axis over (frame u, −v, −n) and the harmonics with it: order m becomes −m, E_φ and E_z change sign.
 - **Refused:** light that focuses between two legs (inside a ball, before its far side) reaches the next plane across the axis, which the meridian does not carry: it is refused with that reason, and the lattice carries it. A map that folds or crosses the axis inside the carried fan is refused too.
 
 How the meridian is sampled:
-- **Input plane:** Gauss–Legendre panels at most 10 λ0 wide. Each node's preimage is found by Newton steps with DΦ, and the beam is evaluated exactly there from its direction density, one Hankel sum per order.
-- **Transmitted spectrum:** sampled in the polar angle of its plane waves, up to grazing. E_z's obliquity and the phase k_z z stay smooth there, so no spectral cut-off is imposed. Its panels resolve every phase that the carried extent and the evaluated region can produce.
-- **Fast Hankel sum:** `fourier.polar.hankel_sum`, and `HT`/`IHT(method="fast")`.
-  - Where tx ≥ z0 ≈ 40, the kernel is its ten-term Hankel asymptotic expansion, each term one type-3 FINUFFT sharing a plan across orders.
-  - Where tx < 2 z0, the kernel is interpolated at Chebyshev nodes (kernel compression).
-  - It agrees with direct sums to 1e-12–1e-15.
+- **Rays from plane to plane.** Each leg keeps the rays that leave it as smooth functions of one parameter, u = (α r + r′)/2, on Chebyshev panels (`transport/meridian_rays.py`): the direction, the image r′, the label on the first plane and their derivatives, to about 1e-14 of the plane. u grows steadily along the fan even where r′ turns (a fold) or runs away (the critical angle). The next leg traces from that table, so a leg costs the same whatever comes before it.
+- **Output plane:** Gauss–Legendre panels of 71 nodes in u, as wide as the phase they carry allows: the map's, the incident field's and the Bessel functions' up to the band of the outgoing light. The incident field is evaluated exactly where each node's ray starts, one Hankel sum per order. Nothing is kept per node but the carried field.
+- **What the light needs.** The nodes stop where the field is dark and the spectrum where its density is; a field its band does not hold is refined onto more nodes and formed again up to a wider one, up to grazing. A hard cut of bright light fills every sine.
+- **Transmitted spectrum:** sampled in the polar angle of its plane waves. E_z's obliquity and the phase k_z z stay smooth there. Its panels resolve every phase that the carried extent and the evaluated region can produce.
+- **Fast Hankel sum:** `fourier.polar.hankel_sum`, and `HT`/`IHT(method="fast")`: a few type-3 FINUFFT transforms of about N + M points ([Fourier and grids](FOURIER_AND_GRIDS.md#fast-hankel-sums)).
+
+**Tolerance and memory.** `Propagator(system, tolerance=1e-6)` sets the relative error the sums of each leg may leave in the light it carries, and with it how many rays and plane waves carry it; `None` asks for about 1e-13. `keep="last"` holds only the first and last segments of light, for long systems whose last field is wanted. The tolerance is that of the sums, not of the method: the reports' unsupported light and the leading-order map set the rest. `validation/meridian_cost.py` carries a Gaussian beam through a row of weak lenses with `keep="last"` and prints (4 cores; the difference is from the field at `tolerance=None`):
+
+| Surfaces | Waist | Tolerance | Time | Peak memory | Difference |
+|---|---|---|---|---|---|
+| 4 | 1000 λ0 | None | 1.0 s | 0.10 GB | |
+| 16 | 1000 λ0 | None | 3.2 s | 0.10 GB | |
+| 16 | 1000 λ0 | 1e-6 | 2.3 s | 0.09 GB | 3e-07 |
+| 16 | 1000 λ0 | 1e-3 | 2.3 s | 0.09 GB | 4e-04 |
+| 8 | 10000 λ0 | None | 7.4 s | 0.26 GB | |
+| 8 | 10000 λ0 | 1e-6 | 2.9 s | 0.13 GB | 4e-07 |
+| 8 | 10000 λ0 | 1e-3 | 1.7 s | 0.10 GB | 7e-04 |
+| 2 | 100000 λ0 | 1e-6 | 4.5 s | 0.35 GB | 9e-07 |
 
 ### The lattice: any geometry
 
@@ -346,7 +358,7 @@ the system.
 
 ## Reading results
 
-`propagation.Propagator(system, *, planes=None, fans=None, realization="auto", lattice=None)`
+`propagation.Propagator(system, *, planes=None, fans=None, realization="auto", lattice=None, tolerance=None, keep="all")`
 takes nothing else; an unknown keyword raises. Called as
 `propagator(light, carrier=None)` it returns a `Solution`.
 
@@ -359,7 +371,9 @@ takes nothing else; an unknown keyword raises. Called as
 - **Solution.** `spectra` holds one `fields.Spectrum` per segment of the path,
   the incident light first; `spectrum` is the last, the light leaving the
   system. `elements` holds the elements as the light met them, `reports` one
-  `TransportReport` per carried encounter, and `legs` the prepared legs.
+  `TransportReport` per carried encounter, and `legs` the prepared legs. With
+  `keep="last"` only the first and last spectra can be read; `tolerance` is
+  also that of the sums on a target whose call gives none.
 - **E and H.** `field(target, ...)` returns an `ElectromagneticField`: at each
   point the sum of the spectra of the segments that reach it (in front of a
   mirror the incident and reflected light; zero where the path brings no

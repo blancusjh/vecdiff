@@ -153,20 +153,20 @@ print("S (W/m²):", np.round(S[centre], 3))
 print(f"power through the square: {vd.observables.power(focus):.3e} W")
 ```
 
-It runs in about 8 s and 1.6 GB on a laptop CPU and prints (measured now):
+It runs in about 9 s and 0.8 GB on 4 CPU cores and prints (measured now):
 
 ```text
 Solution: light through 3 elements, 3 carried
 #  element     surface       media         leg       unsupported %  folded %  undersampled %  band removed %  dark  caustics  residual  orders
 -  ----------  ------------  ------------  --------  -------------  --------  --------------  --------------  ----  --------  --------  -------
 1  Stop        r 0.004       air           meridian          1.8           0               0               0     0         0   0        (-1, 1)
-2  Refraction  Plane         air -> glass  meridian          0.072         0               0               0     0         0   0        (-1, 1)
-3  Refraction  SphericalCap  glass -> air  meridian          0.083         0               0               0     0         0   4.3e-19  (-1, 1)
+2  Refraction  Plane         air -> glass  meridian          0.06          0               0               0     0         0   2.6e-18  (-1, 1)
+3  Refraction  SphericalCap  glass -> air  meridian          0.026         0               0               0     0         0   3.5e-18  (-1, 1)
 Leaves as HankelSpectrum in 'air', plane z=0.003, forward (+normal).
 ...
-E (V/m): [-18.64+337.96j   0.    +0.j     0.    +0.j  ]
+E (V/m): [-18.64+337.95j   0.    +0.j     0.    +0.j  ]
 H (A/m): [ 0.    -0.j     -0.0495+0.8971j  0.    +0.j    ]
-S (W/m²): [  0.      0.    152.053]
+S (W/m²): [  0.      0.    152.046]
 power through the square: 7.525e-09 W
 ```
 

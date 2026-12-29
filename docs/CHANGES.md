@@ -10,7 +10,7 @@ who knew the API of that time. Built from `git log ac10128..HEAD` and
 | Before | Now | Note |
 |---|---|---|
 | package `vecdiff_general` | `vecdiff` | `import vecdiff as vd` |
-| `propagation.PropagationPipeline(system, ...)` | `propagation.Propagator(system, *, planes, fans, realization, lattice)` | the method only |
+| `propagation.PropagationPipeline(system, ...)` | `propagation.Propagator(system, *, planes, fans, realization, lattice, tolerance, keep)` | the method only |
 | `PropagationPipeline(..., transport="wave", transmission=, max_sine=, transport_tolerance=)` | `alternatives.WavePropagator(system, *, transmission, max_sine, transport_tolerance)` | wave transport, for checks |
 | `pipeline(incident_field, target, ..., carrier=)`, `pipeline.solve(source, carrier=)` | `Propagator(system)(light, carrier=None)` -> `Solution`, then `solution.field(target, ...)` | one call per light, any number of targets |
 | `propagation.PropagationSolution` | `propagation.Solution` | `spectra`, `spectrum`, `elements`, `reports`, `legs`, `field`, `electric`, `coverage` |
@@ -75,7 +75,11 @@ who knew the API of that time. Built from `git log ac10128..HEAD` and
   On the meridian a surface that never stops carrying the carrier (a plane
   under a collimated beam) ends the fan at twice the beam's footprint; the
   pipeline raised there. After a stop the next leg carries the light the
-  edge diffracts, 6 λ0/n + 3 √(λ0 d/n) beyond it.
+  edge diffracts, up to ten times 6 λ0/n + 3 √(λ0 d/n) beyond it.
+- **What a meridian costs.** A leg traces its rays from the plane before it, not
+  from the first surface, and keeps no array per node but the light it carries.
+  `Propagator(..., tolerance=1e-6)` carries only what the light needs to that
+  error, and `keep="last"` holds only the first and last segments of light.
 - **Rays the fan cuts count as unsupported** on the lattice, as on the
   meridian (notebook 08's cylinder now reports 7.91e-02 instead of 4.58e-02
   for the same field).
