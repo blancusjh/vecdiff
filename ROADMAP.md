@@ -6,8 +6,9 @@ for the evidence and limits of the current implementation.
 
 ## Next
 
-- [ ] Expand independent validation for nonspherical lenses with mesh-refinement
-  studies and spatially resolved complex E/H error measurements.
+- [ ] Extend the [nonspherical validation](docs/VALIDATION.md#nonspherical-lenses),
+  done for surfaces of revolution on axis, to freeform faces, oblique light and
+  finite rims, with an independent full-wave reference.
 - [ ] Measure sensitivity to FFT chart size, sampling and angular-band limits,
   and document practical convergence guidance.
 - [ ] Extend repeatable performance measurements to include memory use and
