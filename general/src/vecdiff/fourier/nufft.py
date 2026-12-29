@@ -1,5 +1,6 @@
 """Nonuniform Fourier sums and quadrature in one, two or three dimensions."""
 
+import functools
 import math
 import os
 
@@ -81,6 +82,22 @@ def _threads(threads):
     return threads
 
 
+@functools.cache
+def _finufft_options():
+    """Options that let every FINUFFT return its most accurate transform.
+
+    Roundoff in the phases x q bounds any transform at about eps max|x q|.
+    Below that bound FINUFFT up to 2.5 returns its best result; from 2.6 it
+    raises an error unless allow_tol_too_small is set, with the same result.
+    The two flags are unknown to older versions, which warn about them.
+    """
+    from importlib.metadata import version
+
+    major, minor = (int(part) for part in version("finufft").split(".")[:2])
+    known = (major, minor) >= (2, 6)
+    return {"allow_tol_too_small": 1, "showwarn": 0} if known else {}
+
+
 def _plane(q, x, tolerance):
     """(centre, axes) of a plane through every target, or None.
 
@@ -155,6 +172,7 @@ def _fast_sum(g, x, q, sign, tolerance, threads=None, host=None):
         isign=sign,
         eps=tolerance,
         nthreads=_threads(threads),
+        **_finufft_options(),
     ).T
 
     return bd.asarray(G)
