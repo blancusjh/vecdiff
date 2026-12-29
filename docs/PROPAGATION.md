@@ -641,10 +641,13 @@ surface again from the same side reuses its transport.
 - The chart must hold the beam: the light its rim cuts off radiates from the
   rim. On a sphere of 40 λ, a Gaussian cut at a relative amplitude of 7e-5
   left an error of 0.44 %, against 0.0029 % for a narrower beam held whole.
-- More angular nodes are not always better: beyond the critical angle of
-  steep, unlit parts of the chart the response is not smooth, and on the
-  plane-hyperboloid lens 30 nodes moved the result by 0.6 % where 12 and 18
-  agreed to 2e-4.
+- The partial waves of the angular nodes light the whole chart and cancel where
+  no light arrives, except where some of them pass the critical angle on a
+  steep, unlit part of the face. The false light left there is removed: the
+  outgoing E is held to four times the largest incident transverse E within a
+  wavelength, and `unlit_removed_relative_amplitude` reports the share taken
+  away. More nodes are then safe: on the plane-hyperboloid lens 12, 18 and 30
+  agree to 7e-5.
 - Light that leaves glass near the critical angle has two further limits. On
   the exit plane of that lens at R = 20 λ, against the exact plane, the
   default `outer_nodes=6` (with 12 central nodes) left 0.19 % in the waves
