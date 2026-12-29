@@ -590,8 +590,7 @@ max_sine=0.85, transport_tolerance=1e-10)` carries a sampled field or a
 Fresnel treatment between, needs no carrier, and returns the same `Solution`
 (its `reports` are the treatment's, its `legs` the incident and transmitted
 surface transports). A beam is refused: sample it on a `CartesianGrid`. Its
-path holds refractions and reflections of unbounded faces (edges and stops are
-refused). Charts must be ordered, nonintersecting graphs with the input
+path holds refractions, reflections and stops. Charts must be ordered, nonintersecting graphs with the input
 lattice's orientation (or, met from their other side, its reverse) and
 transverse origin. A path holds the encounters it names, one branch each;
 there is no finite-body rim solver. See the
@@ -657,6 +656,24 @@ surface again from the same side reuses its transport.
   still missed 0.25 %.
 - `reflection_amplitudes(cosine, n1, n2)` in `alternatives/_fresnel.py` is
   the one place a reflecting boundary enters.
+
+**Edges and stops.** A face with an `edge`, and the hole of a `Stop`, send out
+only the light within that radius. The E and H on the surface are cut there
+and radiate from the cut (Kirchhoff's assumption); the material's rim scatters
+nothing, and light passing outside the face belongs to another path.
+`cut_relative_amplitude` of each report is the share of amplitude left out.
+
+- The cut is the disc low-passed to the lattice's band, which integrates every
+  field the lattice holds exactly, without the staircase of a mask.
+- The lattice may be wider than the faces: beyond its edge a face is continued
+  smoothly, and successive faces need be in order only within their edges. A
+  lattice wider than the light is needed, since what an edge diffracts returns
+  from the other side of the periodic cell. An edge between the lattice's
+  half-width and its corner is refused.
+- A steep mirror with an edge needs a finer lattice: 1.5 % of error at a
+  spacing of 0.25 λ against 6.9 % at 0.4 λ in the case below.
+- With an edge the local treatment drops grazing diffracted light up to a
+  hundredth of its `validity_tolerance`, and refuses above.
 
 ### Surface transfer: `SurfaceTransport`
 

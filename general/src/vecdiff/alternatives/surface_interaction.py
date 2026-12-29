@@ -177,6 +177,8 @@ class TransmissionReport:
     transport_ranks: tuple[int, ...]
     # Power the outgoing spectrum holds over the flux of the surface trace.
     radiated_power_fraction: float | None = None
+    # Share of the surface field beyond the edge of the face, or outside the hole.
+    cut_relative_amplitude: float = 0.0
     # Share of the computed surface field removed where no light arrives.
     unlit_removed_relative_amplitude: float = 0.0
 
@@ -498,6 +500,8 @@ class LocalTransmissionReport:
     dark_samples: int
     discarded_surface_relative_amplitude: float
     radiated_power_fraction: float | None = None
+    # Share of the surface field beyond the edge of the face, or outside the hole.
+    cut_relative_amplitude: float = 0.0
 
 
 class LocalFresnel:
@@ -619,11 +623,17 @@ class LocalFresnel:
                 f"longitudinal amplitude={projection:.3g}; use the spectral treatment"
             )
         cosine = bd.sum(direction * transport.grid.normals, axis=-1)
-        if bd.any(lit & (cosine <= 1e-10)):
+        # Faint light an edge diffracts may graze the next face: it is dropped
+        # with the dark samples. More than that has no single forward direction.
+        grazing = lit & (cosine <= 1e-10)
+        unsupported = float(bd.sqrt(weights[grazing].sum() / total))
+        if unsupported > 0.01 * self.validity_tolerance:
             raise ValueError(
                 "local Fresnel requires forward, non-grazing incidence on the surface; "
-                f"unsupported relative amplitude={bd.sqrt(weights[cosine <= 1e-10].sum() / total):.3g}"
+                f"unsupported relative amplitude={unsupported:.3g}"
             )
+        lit = lit & ~grazing
+        direction[grazing] = transport.plane.frame.normal
         s, pi, po, do, a_s, a_p, n_o = interaction_basis(
             direction,
             transport.grid.normals,

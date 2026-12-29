@@ -66,7 +66,8 @@ transport.
 
 `alternatives.WavePropagator(system, transmission="local" | "spectral")`
 returns the same `Solution` by wave transport, without a carrier: it carries
-refractions and reflections of unbounded faces and refuses edges and stops.
+refractions, reflections and stops; `finite_faces.py` holds the cut at an edge
+and the continuation of a face beyond it.
 After a reflection its spectra lie on the same lattice points in the reversed
 frame, so every surface transport stays a forward one. `LocalFresnel` owns phase-gradient estimation; `SpectralFresnel`
 owns directional spectral interpolation; both reuse the same surface transfer

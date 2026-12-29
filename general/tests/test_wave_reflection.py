@@ -359,8 +359,6 @@ def test_reflecting_paths_need_a_treatment_that_reflects():
     mirror = Reflection(S.Plane(), AIR)
     with pytest.raises(ValueError, match="reflect method"):
         WavePropagator([mirror], transmission=TransmitsOnly())
-    with pytest.raises(ValueError, match="finite material edges and stops"):
-        WavePropagator([Reflection(S.Plane(), AIR, edge=2.0)])
     grid = lattice(4.0, 0.4, Frame())
     source = modes_on(grid, AIR, [(0, 0, 1.0, 0.0)])
     leg = o.alternatives.SurfaceTransport(grid, mirror.surface, AIR, 1.0)

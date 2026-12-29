@@ -154,10 +154,21 @@ def test_sequential_plane_assembly_preserves_single_pass_phase():
     assert len(solution.reports) == 2
 
 
-def test_infinite_plane_assembly_rejects_finite_aperture_prescription():
-    system = slab_system()
-    with pytest.raises(ValueError, match="finite material edges"):
-        optics.alternatives.WavePropagator(system)
+def test_faces_wider_than_the_lattice_are_not_cut():
+    axis = (np.arange(24) - 12) * WAVELENGTH
+    grid = optics.sampling.CartesianGrid(axis, axis)
+    fields = []
+    for edges in ((None, None), (18 * WAVELENGTH, 18 * WAVELENGTH)):
+        system = slab_system(edges=edges)
+        source = plane_wave(system.elements[0].before)
+        solution = optics.alternatives.WavePropagator(system)(sample(source, grid))
+        fields.append(solution.spectrum.expansion.amplitudes)
+        assert all(r.cut_relative_amplitude == 0 for r in solution.reports)
+    assert_allclose(fields[1], fields[0], atol=1e-13)
+    # An edge between the lattice's half-width and its corner would overlap itself.
+    system = slab_system(edges=(13 * WAVELENGTH, None))
+    with pytest.raises(ValueError, match="widen the lattice"):
+        optics.alternatives.WavePropagator(system)(sample(source, grid))
 
 
 def sample(source, grid=None):
