@@ -171,13 +171,17 @@ in O(N + M) work up to logarithms instead of O(N M). Their engine,
 S[i] = sum_j c[j] J_n(t[i] x[j]) for any nonnegative nodes, several orders at
 once (one per trailing component):
 
-- where t x ≥ z0 (about 40), the kernel is its Hankel asymptotic expansion,
-  ten terms, each a type-3 FINUFFT of c x^(-k-1/2). The terms do not depend
-  on the order, so one plan serves all orders;
-- where t x < 2 z0, the kernel has low rank and is interpolated at Chebyshev
-  nodes in x and in t (kernel compression);
-- the (t, x) plane is cut into dyadic shells along the longer of the two axes,
-  so each far rectangle repeats the shorter one.
+- the (t, x) plane is cut at x = X/r and t = r z0/X, with X the largest x.
+  Beyond both, t x ≥ z0 and the kernel is its Hankel asymptotic expansion,
+  each term a type-3 FINUFFT of c x^(-k-1/2). The terms do not depend on the
+  order, so one plan serves all orders. The tolerance sets their number, 3 to
+  10, with z0 at most about 40;
+- outer x at low t turn the kernel by a few hundred radians at most: it is
+  formed at Chebyshev nodes in x and in t (kernel compression);
+- inner x give a function of t that varies r times more slowly: it is formed
+  at the few frequencies that hold it by the same cut, and interpolated;
+- components that repeat, as the orders m and -m of a polarized beam do, are
+  summed once.
 
 It agrees with the direct sum to 1e-12 of the result's norm (tested against
 direct sums and DLMF 10.22.51 and 10.22.67). `method="auto"` takes it for large

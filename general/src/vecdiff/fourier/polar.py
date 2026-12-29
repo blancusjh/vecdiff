@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 import numpy as np
 
 from vecdiff._backend import bd, jv, to_numpy
@@ -89,15 +91,30 @@ def IHT(G: np.ndarray, q, r, *, order=0, weights=None, method="direct") -> np.nd
 # Fast Hankel sums. Where t x >= z0 the Bessel kernel is its Hankel asymptotic
 # expansion, J_n(z) = Re sqrt(2 / (pi z)) exp(i(z - n pi / 2 - pi / 4))
 # sum_k i^k a_k(n) z^-k, so each term is one type-3 NUFFT of c x^(-k-1/2).
-# The terms do not depend on n: one plan serves every order. Where t x < 2 z0
-# the kernel has low rank and is interpolated at Chebyshev nodes in x and t,
-# to the tolerance relative to the largest J_n in the rectangle.
+# The terms do not depend on n: one plan serves every order. At smaller t x the
+# kernel turns slowly along one axis or both, and is interpolated there from
+# Chebyshev nodes.
 _FAR_TERMS = 10
+# Fewer terms do where the expansion still starts below this t x, and the near
+# rectangles reach at least the second one (both fitted to the time taken).
+_FAR_START, _NEAR_REACH = 40.0, 160.0
 # Sums below this many kernel evaluations are formed directly.
 _DIRECT_PAIRS = 200_000
+# Points are interpolated this many at a time.
+_BLOCK = 2**14
 
 
-def hankel_sum(c, x, t, *, order=0, method="auto", tolerance=1e-13, chunk_size=1024):
+def hankel_sum(
+    c,
+    x,
+    t,
+    *,
+    order=0,
+    method="auto",
+    tolerance=1e-13,
+    chunk_size=1024,
+    threads=None,
+):
     """S[i] = sum_j c[j] J_n(t[i] x[j]) for nonnegative nodes x and frequencies t.
 
     c has shape (len(x), ...) with independent trailing components; order is
@@ -114,7 +131,9 @@ def hankel_sum(c, x, t, *, order=0, method="auto", tolerance=1e-13, chunk_size=1
     than about eps max(t) max(x) (measured between them: 2e-13 at 2e4, 5e-12
     at 1e6, 5e-11 at 1e7). And for |n| of several tens SciPy's jv, which both
     use below t x = |n|, holds about 1e-13. "auto" is "fast" when FINUFFT is
-    installed and the sum is large.
+    installed and the sum is large. ``threads`` are FINUFFT's (0: all
+    cores; None: one for transforms of fewer than 2^18 points, which are
+    fastest so, and all cores for the rest).
     """
     import importlib.util
 
@@ -153,7 +172,12 @@ def hankel_sum(c, x, t, *, order=0, method="auto", tolerance=1e-13, chunk_size=1
             raise ValueError("Hankel tolerance must lie in (0, 1)")
         S = bd.asarray(
             _hankel_fast(
-                to_numpy(components), to_numpy(x), to_numpy(t), orders, tolerance
+                to_numpy(components),
+                to_numpy(x),
+                to_numpy(t),
+                orders,
+                tolerance,
+                threads,
             )
         )
     else:
@@ -219,16 +243,29 @@ def _asymptotic_coefficients(order, count):
     return np.array(a)
 
 
+def _far_field(orders, tolerance):
+    """(terms, smallest t x) with which the expansion reaches the tolerance.
+
+    The fewest terms that do it from _FAR_START on, at most _FAR_TERMS, for
+    every order.
+    """
+    every = np.unique(np.abs(orders))
+
+    for terms in range(3, _FAR_TERMS + 1):
+        omitted = max(
+            (abs(_asymptotic_coefficients(n, terms + 1)[-1]) for n in every),
+            default=0.0,
+        )
+        reach = (omitted / tolerance) ** (1 / terms)
+        if reach <= _FAR_START:
+            break
+
+    return terms, max(reach, float(max(every, default=0)) ** 2 + 10.0)
+
+
 def _far_threshold(orders, tolerance):
-    """Smallest t x at which _FAR_TERMS terms reach the tolerance, for every order."""
-    largest = 0.0
-
-    for n in np.unique(np.abs(orders)):
-        omitted = abs(_asymptotic_coefficients(n, _FAR_TERMS + 1)[-1])
-        reach = (omitted / tolerance) ** (1 / _FAR_TERMS)
-        largest = max(largest, reach, n * n + 10.0)
-
-    return largest
+    """Smallest t x at which the expansion reaches the tolerance, for every order."""
+    return _far_field(orders, tolerance)[1]
 
 
 def _chebyshev_rank(phase, order, reach, tolerance):
@@ -289,7 +326,8 @@ def _lagrange(points, nodes, weights):
     """Barycentric Lagrange basis at points, shape (len(points), len(nodes))."""
     difference = points[:, None] - nodes[None, :]
     exact = difference == 0
-    basis = weights[None, :] / np.where(exact, 1.0, difference)
+    difference[exact] = 1.0
+    basis = weights / difference
     basis /= basis.sum(axis=1, keepdims=True)
     hit = exact.any(axis=1)
 
@@ -299,135 +337,187 @@ def _lagrange(points, nodes, weights):
     return basis
 
 
-def _hankel_fast(c, x, t, orders, tolerance):
-    """Partition the (t, x) plane along t x = z0 into far and near rectangles.
+class _Panels:
+    """Chebyshev nodes on equal panels of [0, top], for J_n(q x) with q up to band.
 
-    Dyadic shells are cut along the larger of the two axes: the far
-    rectangles then repeat the smaller one, costing O(N + M log(N M)).
+    Over a panel the kernel turns by twice the phase w that p nodes hold to
+    the tolerance, 2 (w / 2)^p / p!. A short range takes a single panel, with
+    the nodes that keep the tolerance relative to the kernel, small as it is.
     """
-    S = np.zeros((len(t), c.shape[1]), complex)
+
+    def __init__(self, top, band, order, tolerance):
+        from math import lgamma
+
+        reach, self.top = top * band, top
+        if reach <= max(order, 32):
+            self.count = 1
+            self.rank = _chebyshev_rank(reach / 2, order, reach, tolerance)
+        else:
+            small = max(tolerance, 1e-14)
+            self.rank = max(int(np.ceil(10 - 2 * np.log10(small))), order + 8)
+            phase = (lgamma(self.rank + 1) + np.log(small / 16)) / self.rank
+            self.count = max(1, int(np.ceil(reach / (4 * np.exp(phase)))))
+        self.local, self.weights = _chebyshev(0.0, 1.0, self.rank)
+
+    def __len__(self):
+        return self.count * self.rank
+
+    @property
+    def nodes(self):
+        width = self.top / self.count
+        return ((np.arange(self.count)[:, None] + self.local) * width).ravel()
+
+    def _blocks(self, points):
+        """(slice, B) with f(points[slice]) = B f(nodes), B sparse, block by block."""
+        from scipy.sparse import csr_matrix
+
+        for start in range(0, len(points), _BLOCK):
+            part = slice(start, start + _BLOCK)
+            scaled = (
+                points[part] * (self.count / self.top) if self.top else points[part]
+            )
+            panel = np.minimum(scaled.astype(int), self.count - 1)
+            basis = _lagrange(scaled - panel, self.local, self.weights)
+            columns = panel[:, None] * self.rank + np.arange(self.rank)
+            rows = np.arange(len(scaled) + 1) * self.rank
+            shape = (len(scaled), len(self))
+            yield part, csr_matrix((basis.ravel(), columns.ravel(), rows), shape=shape)
+
+    def read(self, values, points):
+        """The function of these node values at the points."""
+        result = np.empty((len(points), values.shape[1]), complex)
+        for part, B in self._blocks(points):
+            result[part] = _apply(B, values)
+
+        return result
+
+    def gather(self, c, points):
+        """The node amplitudes whose sums are those of c at the points."""
+        result = np.zeros((len(self), c.shape[1]), complex)
+        for part, B in self._blocks(points):
+            result += _apply(B.T, c[part])
+
+        return result
+
+
+def _apply(B, values):
+    """B @ values for a real sparse B and complex values, without a complex copy of B."""
+    return (B @ np.ascontiguousarray(values).view(float)).view(complex)
+
+
+def _distinct(c, orders, tolerance):
+    """(columns, source, factor): column j of c is factor[j] times the kept source[j].
+
+    The columns of a polarized beam repeat: its orders m and -m carry the
+    same radial functions, J_-n = (-1)^n J_n, up to a constant.
+    """
+    share = max(4e-15, tolerance / 100)
+    columns, source, factor = [], [], []
+
+    for j, n in enumerate(orders):
+        column = c[:, j]
+        size = np.linalg.norm(column)
+        for i, k in enumerate(columns):
+            if orders[k] == n:
+                kept = c[:, k]
+                ratio = np.vdot(kept, column) / max(np.vdot(kept, kept).real, 1e-300)
+                if np.linalg.norm(column - ratio * kept) <= share * size:
+                    break
+        else:
+            i, ratio = len(columns), 1.0
+            columns.append(j)
+        source.append(i)
+        factor.append(ratio)
+
+    return columns, source, np.array(factor)
+
+
+def _hankel_fast(c, x, t, orders, tolerance, threads=None):
+    """The sum of each distinct column, with the signs of its negative orders."""
     signs = np.where((orders < 0) & (orders % 2 == 1), -1.0, 1.0)
     orders = np.abs(orders)
-    z0 = _far_threshold(orders, tolerance)
+    columns, source, factor = _distinct(c, orders, tolerance)
+    S = _split(c[:, columns], x, t, orders[columns], tolerance, threads)
+
+    return S[:, source] * factor * signs
+
+
+def _split(c, x, t, orders, tolerance, threads):
+    """Cut the (t, x) plane at x = X / r and t = r z0 / X, X the largest x.
+
+    Beyond both the kernel is its expansion, from t x = z0 on. The rest needs
+    few points, where the kernel varies slowly: the outer x at low t are
+    interpolated along x, and the inner x along t, from a sum r times shorter
+    that is split in turn. The cost is then about that of the first expansion.
+    """
+    terms, z0 = _far_field(orders, tolerance)
     X, T = float(x.max(initial=0.0)), float(t.max(initial=0.0))
-    every_x, every_t = np.arange(len(x)), np.arange(len(t))
+    ratio = max(2.0, _NEAR_REACH / z0)
 
-    if X * T <= z0:
-        _near(S, c, x, t, orders, every_x, (0.0, X), every_t, (0.0, T), tolerance)
-        return S * signs
+    if X * T <= ratio * z0:
+        return _near(c, x, t, orders, X, T, tolerance)
 
-    shells_in_x = len(x) >= len(t)
-    top, other = (X, T) if shells_in_x else (T, X)
-    hi = top
+    S = np.zeros((len(t), c.shape[1]), complex)
+    inner, low = X / ratio, z0 * ratio / X
+    outside, below = x > inner, t < low
+    _far(
+        S,
+        c,
+        x,
+        t,
+        orders,
+        np.flatnonzero(outside),
+        inner,
+        np.flatnonzero(~below),
+        terms=terms,
+        tolerance=tolerance,
+        threads=threads,
+    )
 
-    while hi * other > z0:
-        lo = hi / 2
-        split = z0 / lo
-        if shells_in_x:
-            shell = np.flatnonzero((x > lo) & (x <= hi))
-            _near(
-                S,
-                c,
-                x,
-                t,
-                orders,
-                shell,
-                (lo, hi),
-                np.flatnonzero(t < split),
-                (0.0, split),
-                tolerance,
-            )
-            _far(S, c, x, t, orders, shell, lo, np.flatnonzero(t >= split), tolerance)
+    if below.any():
+        S[below] += _near(c[outside], x[outside], t[below], orders, X, low, tolerance)
+
+    if not outside.all():
+        c, x = c[~outside], x[~outside]
+        panels = _Panels(T, inner, int(orders.max()), tolerance)
+        if len(panels) < len(t):
+            coarse = _split(c, x, panels.nodes, orders, tolerance, threads)
+            S += panels.read(coarse, t)
         else:
-            shell = np.flatnonzero((t > lo) & (t <= hi))
-            _near(
-                S,
-                c,
-                x,
-                t,
-                orders,
-                np.flatnonzero(x < split),
-                (0.0, split),
-                shell,
-                (lo, hi),
-                tolerance,
-            )
-            _far(
-                S, c, x, t, orders, np.flatnonzero(x >= split), split, shell, tolerance
-            )
-        hi = lo
+            S += _split(c, x, t, orders, tolerance, threads)
 
-    if shells_in_x:
-        _near(
-            S,
-            c,
-            x,
-            t,
-            orders,
-            np.flatnonzero(x <= hi),
-            (0.0, hi),
-            every_t,
-            (0.0, T),
-            tolerance,
-        )
-    else:
-        _near(
-            S,
-            c,
-            x,
-            t,
-            orders,
-            every_x,
-            (0.0, X),
-            np.flatnonzero(t <= hi),
-            (0.0, hi),
-            tolerance,
-        )
-
-    return S * signs
+    return S
 
 
-def _near(S, c, x, t, orders, sources, x_range, targets, t_range, tolerance):
-    """Add pairs with t x below 2 z0: the kernel at Chebyshev nodes in x and t."""
-    if not (len(sources) and len(targets)):
-        return
+def _near(c, x, t, orders, X, T, tolerance):
+    """The sum for x <= X and t <= T, a few hundred radians at most between them.
 
-    (x_lo, x_hi), (t_lo, t_hi) = x_range, t_range
-    order, reach = int(orders.max(initial=0)), x_hi * t_hi
-    rank_x = _chebyshev_rank((x_hi - x_lo) * t_hi / 2, order, reach, tolerance)
-    rank_t = _chebyshev_rank((t_hi - t_lo) * x_hi / 2, order, reach, tolerance)
-    xs, cs = x[sources], c[sources]
+    The kernel is formed at Chebyshev nodes where they are fewer than the points.
+    """
+    order = int(orders.max(initial=0))
 
-    if len(xs) > rank_x:
-        nodes, weights = _chebyshev(x_lo, x_hi, rank_x)
-        cs = sum(
-            _lagrange(xs[i : i + 65536], nodes, weights).T @ cs[i : i + 65536]
-            for i in range(0, len(xs), 65536)
-        )
-        xs = nodes
+    in_x, in_t, read = (
+        _Panels(X, T, order, tolerance),
+        _Panels(T, X, order, tolerance),
+        None,
+    )
 
-    compressed = len(targets) > rank_t
-    ts = t[targets]
+    if len(in_x) < len(x):
+        x, c = in_x.nodes, in_x.gather(c, x)
 
-    if compressed:
-        ts, weights = _chebyshev(t_lo, t_hi, rank_t)
+    if len(in_t) < len(t):
+        read, t = partial(in_t.read, points=t), in_t.nodes
 
-    values = np.empty((len(ts), c.shape[1]), complex)
+    values = np.empty((len(t), c.shape[1]), complex)
 
     for n in np.unique(orders):
         columns = orders == n
-        values[:, columns] = _host_jv(n, ts[:, None] * xs[None, :]) @ cs[:, columns]
+        values[:, columns] = _host_jv(n, t[:, None] * x) @ c[:, columns]
 
-    if not compressed:
-        S[targets] += values
-        return
-
-    for i in range(0, len(targets), 65536):
-        block = targets[i : i + 65536]
-        S[block] += _lagrange(t[block], ts, weights) @ values
+    return values if read is None else read(values)
 
 
-def _far(S, c, x, t, orders, sources, low, targets, tolerance):
+def _far(S, c, x, t, orders, sources, low, targets, *, terms, tolerance, threads):
     """Add pairs with t x >= z0 (sources at x >= low): one NUFFT per asymptotic term.
 
     sum_j c_j J_n(t x_j) = Re sum_j c_j H_n(t x_j) for real and imaginary
@@ -436,7 +526,7 @@ def _far(S, c, x, t, orders, sources, low, targets, tolerance):
     """
     import finufft
 
-    from vecdiff.fourier.nufft import _finufft_options
+    from vecdiff.fourier.nufft import _finufft_options, _threads
 
     if not (len(sources) and len(targets)):
         return
@@ -445,23 +535,23 @@ def _far(S, c, x, t, orders, sources, low, targets, tolerance):
     width = c.shape[1]
     # (x / low)^(-k - 1/2) and (t low)^(-k - 1/2) for every term, once per block.
     source_powers, target_powers = [(xs / low) ** -0.5], [(ts * low) ** -0.5]
-    for _ in range(1, _FAR_TERMS):
+    for _ in range(1, terms):
         source_powers.append(source_powers[-1] * (low / xs))
         target_powers.append(target_powers[-1] / (ts * low))
     coefficients = {
-        n: (1j ** np.arange(_FAR_TERMS)) * _asymptotic_coefficients(n, _FAR_TERMS)
+        n: (1j ** np.arange(terms)) * _asymptotic_coefficients(n, terms)
         for n in np.unique(orders)
     }
     # Vectors per transform: about 256 MB of input or output at a time.
-    batch = max(1, min(2 * _FAR_TERMS * width, 2**24 // max(len(xs), len(ts))))
-    # One thread, as in fourier.nufft: many small plans, and shared machines.
+    few = len(xs) + len(ts) < 2**18
+    batch = max(1, min(2 * terms * width, 2**24 // max(len(xs), len(ts))))
     plan = finufft.Plan(
         3,
         1,
         n_trans=batch,
         eps=max(tolerance, 1e-14),
         isign=1,
-        nthreads=1,
+        nthreads=1 if few and threads is None else _threads(threads),
         **_finufft_options(),
     )
     plan.setpts(x=xs, s=ts)
@@ -469,7 +559,7 @@ def _far(S, c, x, t, orders, sources, low, targets, tolerance):
         (k, part, column)
         for column in range(width)
         for part in (0, 1)
-        for k in range(_FAR_TERMS)
+        for k in range(terms)
     ]
     totals = {}
 
