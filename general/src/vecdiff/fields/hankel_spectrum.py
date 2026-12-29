@@ -19,10 +19,15 @@ _SPECTRAL_NODES, _SPECTRAL_PHASE = 64, 80.0
 
 def composite_legendre(lo, hi, panel, count):
     """Gauss-Legendre nodes and weights on [lo, hi] in panels of width ``panel``."""
-    x, w = np.polynomial.legendre.leggauss(count)
     edges = np.arange(lo, hi + panel, panel)
     edges[-1] = hi
-    edges = np.unique(edges)
+
+    return panel_legendre(np.unique(edges), count)
+
+
+def panel_legendre(edges, count):
+    """Gauss-Legendre nodes and weights on the panels between ``edges``."""
+    x, w = np.polynomial.legendre.leggauss(count)
     half = np.diff(edges)[:, None] / 2
     middle = (edges[:-1, None] + edges[1:, None]) / 2
 

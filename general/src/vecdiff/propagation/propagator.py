@@ -696,11 +696,11 @@ class Propagator:
         last = next((leg for leg in reversed(legs) if leg), None)
         extent = None
         if last is not None:
-            # Labels on the first plane: the fan can only narrow from there,
-            # but beyond a stop's edge it also carries the light the edge
-            # diffracts.
-            reach = scale = last.edge + diffracted(last, element, source.wavelength0)
-            family = RefractedRays(last.map)
+            # The fan can only narrow from the last leg's image, but beyond a
+            # stop's edge it also carries the light the edge diffracts.
+            image = last.image + diffracted(last, element, source.wavelength0)
+            family = last.outgoing_rays(image)
+            reach = scale = family.at(image)
         else:
             family = carrier
             frame = element.surface.frame
