@@ -117,7 +117,7 @@ class PlaneReader:
 
         import finufft
 
-        from vecdiff.fourier.nufft import _threads
+        from vecdiff.fourier.nufft import _finufft_options, _threads
 
         xy = to_numpy(xy)
         targets = [np.ascontiguousarray(xy[:, axis]) for axis in (0, 1)]
@@ -132,6 +132,7 @@ class PlaneReader:
                     isign=1,
                     eps=self.options.get("tolerance", 1e-12),
                     nthreads=_threads(self.options.get("threads")),
+                    **_finufft_options(),
                 )
         return bd.asarray(total.T)
 
