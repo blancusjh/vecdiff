@@ -26,7 +26,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.linalg import lstsq
-from vecdiff._backend import on_cpu
+from vecdiff._backend import cpu_reference, on_cpu
 from vecdiff.media.medium import Z0
 from vecdiff.sampling import PointGrid
 from vecdiff.system import Reflection
@@ -51,6 +51,7 @@ def ring_fields(rho, z, ring_rho, ring_z, index, wavelength0=1.0):
     )
 
 
+@cpu_reference
 @dataclass(frozen=True)
 class Rings:
     """Dipole rings radiating in unbounded medium: the light of one region."""
@@ -108,6 +109,7 @@ def meridian_order(source, rho, z, **options):
     )
 
 
+@cpu_reference
 @dataclass(frozen=True)
 class RevolutionSolution:
     """The light each interface sends out, and how well it was solved.
@@ -253,6 +255,7 @@ def solve_path(
     )
 
 
+@on_cpu
 def relative(actual, reference, rho):
     """Relative L2 difference of E and of H over a disc sampled at radii ``rho``."""
     weight = np.sqrt(rho)
