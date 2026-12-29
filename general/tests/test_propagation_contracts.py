@@ -122,11 +122,6 @@ def test_zero_field_and_single_normal_mode_have_well_defined_angular_plans():
 
 def test_explicit_scope_and_material_validation():
     plane, air, glass, source = setup()
-    interface = o.system.Refraction(o.surfaces.Plane(plane.frame), air, glass)
-    with pytest.raises(ValueError, match="edges and stops"):
-        o.alternatives.WavePropagator(
-            o.system.OpticalSystem(o.system.Stop(2.0), interface)
-        )
     wrong = o.system.Refraction(o.surfaces.Plane(plane.frame), glass, air)
     with pytest.raises(ValueError, match="incident region"):
         o.alternatives.WavePropagator([wrong])(source)

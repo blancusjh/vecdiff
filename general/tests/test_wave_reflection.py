@@ -300,6 +300,57 @@ def test_a_closed_sphere_is_met_on_the_side_the_light_reaches():
         WavePropagator([mirror, behind])(source)
 
 
+def test_the_spread_is_the_largest_value_in_each_window():
+    from vecdiff.alternatives.surface_interaction import _spread
+
+    a = np.random.default_rng(0).random((9, 13))
+    for k in range(15):
+        expected = [
+            [
+                a[max(0, i - k) : i + k + 1, max(0, j - k) : j + k + 1].max()
+                for j in range(13)
+            ]
+            for i in range(9)
+        ]
+        assert_allclose(host(_spread(o.backend.bd.asarray(a), k)), expected, atol=0)
+
+
+def test_more_angular_nodes_leave_no_false_light_in_the_dark_part_of_a_face():
+    """A ball crossed by a beam: at 26 nodes some partial waves pass the critical
+    angle on the steep, unlit part of the back face. Against Debye term 1 the
+    error was 0.27 % with the false light they leave, and is 0.014 % without."""
+    from vecdiff.references import MieSphere
+
+    radius = 20.0
+    frame = Frame([0, 0, -1.0])
+    beam = F.PlaneBeam(
+        F.profiles.Gaussian(0.2 * radius),
+        F.polarization.x,
+        wavelength0=1.0,
+        region=AIR,
+        frame=frame,
+    )
+    grid = lattice(0.69 * radius, 0.42, frame)
+    values = F.BeamSpectrum(beam, grid).evaluate(grid).electric.values
+    path = [
+        Refraction(S.SphericalCap(radius), AIR, GLASS),
+        Refraction(S.SphericalCap(-radius, Frame([0, 0, 2 * radius])), GLASS, AIR),
+    ]
+    fresnel = o.alternatives.SpectralFresnel(nodes=26)
+    solution = WavePropagator(path, transmission=fresnel)(
+        F.TransverseElectricField(grid, 1.0, values[..., :2])
+    )
+    points = np.random.default_rng(0).uniform(-0.3 * radius, 0.3 * radius, (200, 3))
+    points[:, 2] = 2.5 * radius
+    points = o.sampling.PointGrid(points)
+    sphere = o.volumes.SphereVolume([0, 0, radius], radius)
+    exact = MieSphere(beam, sphere, GLASS).evaluate(points, term=1, side="exterior")
+    got = solution.spectrum.electric(points).values
+    assert solution.reports[1].unlit_removed_relative_amplitude > 1e-3
+    error = relative(got, exact.electric.values)
+    assert error < 1e-3
+
+
 def test_reflecting_paths_need_a_treatment_that_reflects():
     class TransmitsOnly:
         def transmit(self, *args):
@@ -308,8 +359,6 @@ def test_reflecting_paths_need_a_treatment_that_reflects():
     mirror = Reflection(S.Plane(), AIR)
     with pytest.raises(ValueError, match="reflect method"):
         WavePropagator([mirror], transmission=TransmitsOnly())
-    with pytest.raises(ValueError, match="finite material edges and stops"):
-        WavePropagator([Reflection(S.Plane(), AIR, edge=2.0)])
     grid = lattice(4.0, 0.4, Frame())
     source = modes_on(grid, AIR, [(0, 0, 1.0, 0.0)])
     leg = o.alternatives.SurfaceTransport(grid, mirror.surface, AIR, 1.0)

@@ -590,8 +590,7 @@ max_sine=0.85, transport_tolerance=1e-10)` carries a sampled field or a
 Fresnel treatment between, needs no carrier, and returns the same `Solution`
 (its `reports` are the treatment's, its `legs` the incident and transmitted
 surface transports). A beam is refused: sample it on a `CartesianGrid`. Its
-path holds refractions and reflections of unbounded faces (edges and stops are
-refused). Charts must be ordered, nonintersecting graphs with the input
+path holds refractions, reflections and stops. Charts must be ordered, nonintersecting graphs with the input
 lattice's orientation (or, met from their other side, its reverse) and
 transverse origin. A path holds the encounters it names, one branch each;
 there is no finite-body rim solver. See the
@@ -641,10 +640,13 @@ surface again from the same side reuses its transport.
 - The chart must hold the beam: the light its rim cuts off radiates from the
   rim. On a sphere of 40 λ, a Gaussian cut at a relative amplitude of 7e-5
   left an error of 0.44 %, against 0.0029 % for a narrower beam held whole.
-- More angular nodes are not always better: beyond the critical angle of
-  steep, unlit parts of the chart the response is not smooth, and on the
-  plane-hyperboloid lens 30 nodes moved the result by 0.6 % where 12 and 18
-  agreed to 2e-4.
+- The partial waves of the angular nodes light the whole chart and cancel where
+  no light arrives, except where some of them pass the critical angle on a
+  steep, unlit part of the face. The false light left there is removed: the
+  outgoing E is held to four times the largest incident transverse E within a
+  wavelength, and `unlit_removed_relative_amplitude` reports the share taken
+  away. More nodes are then safe: on the plane-hyperboloid lens 12, 18 and 30
+  agree to 7e-5.
 - Light that leaves glass near the critical angle has two further limits. On
   the exit plane of that lens at R = 20 λ, against the exact plane, the
   default `outer_nodes=6` (with 12 central nodes) left 0.19 % in the waves
@@ -654,6 +656,24 @@ surface again from the same side reuses its transport.
   still missed 0.25 %.
 - `reflection_amplitudes(cosine, n1, n2)` in `alternatives/_fresnel.py` is
   the one place a reflecting boundary enters.
+
+**Edges and stops.** A face with an `edge`, and the hole of a `Stop`, send out
+only the light within that radius. The E and H on the surface are cut there
+and radiate from the cut (Kirchhoff's assumption); the material's rim scatters
+nothing, and light passing outside the face belongs to another path.
+`cut_relative_amplitude` of each report is the share of amplitude left out.
+
+- The cut is the disc low-passed to the lattice's band, which integrates every
+  field the lattice holds exactly, without the staircase of a mask.
+- The lattice may be wider than the faces: beyond its edge a face is continued
+  smoothly, and successive faces need be in order only within their edges. A
+  lattice wider than the light is needed, since what an edge diffracts returns
+  from the other side of the periodic cell. An edge between the lattice's
+  half-width and its corner is refused.
+- A steep mirror with an edge needs a finer lattice: 1.5 % of error at a
+  spacing of 0.25 λ against 6.9 % at 0.4 λ in the case below.
+- With an edge the local treatment drops grazing diffracted light up to a
+  hundredth of its `validity_tolerance`, and refuses above.
 
 ### Surface transfer: `SurfaceTransport`
 

@@ -4,7 +4,13 @@ from dataclasses import is_dataclass, replace
 
 from vecdiff._backend import bd
 from vecdiff._printing import guarded, number, shorten
-from vecdiff.alternatives.surface_interaction import LocalFresnel, SpectralFresnel
+from vecdiff.alternatives.finite_faces import ContinuedFace, disc_weights
+from vecdiff.alternatives.surface_interaction import (
+    LocalFresnel,
+    SpectralFresnel,
+    Transmission,
+    TransmissionReport,
+)
 from vecdiff.alternatives.surface_transfer import SurfaceTransport
 from vecdiff.fields import (
     ElectricField,
@@ -16,7 +22,7 @@ from vecdiff.fields.beams import _Beam
 from vecdiff.media.absorption import ALTERNATIVE, require_transparent
 from vecdiff.media.medium import Z0
 from vecdiff.propagation.homogeneous import PlaneTransport
-from vecdiff.propagation.path import views
+from vecdiff.propagation.path import view_of, views
 from vecdiff.propagation.propagator import (
     Solution,
     check_incident,
@@ -27,21 +33,7 @@ from vecdiff.propagation.propagator import (
     sampled_spectrum,
 )
 from vecdiff.sampling import CartesianGrid
-from vecdiff.system import Reflection, Refraction
-
-
-def wave_system(system):
-    """The system, if its path is refractions and reflections of unbounded faces."""
-    system = optical_system(system)
-    if not all(
-        isinstance(e, (Refraction, Reflection)) and e.edge is None
-        for e in system.elements
-    ):
-        raise ValueError(
-            "wave transport carries refractions and reflections of unbounded "
-            "faces: finite material edges and stops are not supported by it"
-        )
-    return system
+from vecdiff.system import OpticalSystem, Stop
 
 
 def turned_grid(grid):
@@ -61,15 +53,51 @@ def turned_trace(field, transport):
     return ElectromagneticField(electric, field.magnetic[::-1])
 
 
-def radiated_fraction(trace, spectrum, transport):
+def cut(field, weights):
+    """E/H on a surface with the disc's quadrature weights taken in."""
+    electric = field.electric
+    return ElectromagneticField(
+        ElectricField(
+            electric.grid, electric.wavelength0, electric.values * weights[..., None]
+        ),
+        field.magnetic * weights[..., None],
+    )
+
+
+def cut_share(field, grid, weights):
+    """The share of the surface field's amplitude that lies beyond the edge."""
+    density = bd.sum(abs(field.electric.values) ** 2, axis=-1) * grid.weights
+    total = float(bd.sum(density))
+    if not total > 0:
+        return 0.0
+    return max(1 - float(bd.sum(density * weights)) / total, 0.0) ** 0.5
+
+
+def through_hole(spectrum, transport):
+    """What reaches the screen of a stop: the light itself, before the cut."""
+    modes = spectrum.expansion
+    size = bd.linalg.norm(modes.amplitudes, axis=-1)
+    keep = transport.active.ravel() & (size > 0)
+    omitted = float(bd.linalg.norm(size[~keep]) / max(bd.linalg.norm(size), 1e-300))
+    amplitudes = bd.where(keep[:, None], modes.amplitudes, 0)
+    held = PlaneSpectrum(spectrum.grid, replace(modes, amplitudes=amplitudes))
+    report = TransmissionReport(int(keep.sum()), omitted, (transport.rank,))
+    return Transmission(transport.forward(held), report)
+
+
+def radiated_fraction(trace, spectrum, transport, weights=1.0):
     """The power of a radiated spectrum over the flux of its surface trace, or None.
+
+    ``weights`` are those of the disc the trace is cut to.
 
     One where the band and the lattice hold the whole wave that leaves; what
     travels more steeply than ``max_sine`` is missing from it.
     """
     poynting = bd.cross(trace.electric.values, trace.magnetic.conj()).real
     grid = transport.grid
-    flux = float(bd.sum(bd.sum(poynting * grid.normals, axis=-1) * grid.weights))
+    flux = float(
+        bd.sum(bd.sum(poynting * grid.normals, axis=-1) * grid.weights * weights)
+    )
     if not flux > 0:
         return None
     amplitudes = spectrum.expansion.amplitudes.reshape(transport.plane.shape + (3,))
@@ -106,8 +134,13 @@ class WavePropagator:
     At each surface the field is transported exactly from its plane spectrum
     to the surface (``SurfaceTransport``), transmitted or reflected there by a
     Fresnel treatment, and radiated back into a plane spectrum of the region it
-    leaves into. The path holds refractions and reflections (a boundary, or an
-    ideal mirror) of unbounded faces. After a reflection the light travels back:
+    leaves into. The path holds refractions, reflections (a boundary, or an
+    ideal mirror) and stops. A face with an ``edge``, and the hole of a stop,
+    send out only the light within that radius: the trace is cut there and
+    diffracts from the cut (Kirchhoff), its rim scatters nothing and the light
+    that passes outside the face is another path's. The lattice may be wider
+    than the face, and must be wide enough for the light the edge diffracts,
+    which returns from the other side of the periodic cell. After a reflection the light travels back:
     its spectrum lies on the same lattice points in the reversed frame (u, -v,
     -normal), where it travels forward, and the surfaces that follow are met
     from their other side, as in ``propagation.Propagator``.
@@ -135,9 +168,11 @@ class WavePropagator:
         max_sine=0.85,
         transport_tolerance=1e-10,
     ):
-        self.system = wave_system(system)
+        self.system = optical_system(system)
         for element in self.system.elements:
             for region in (element.incident, element.outgoing):
+                if region is None:
+                    continue
                 require_transparent(region, "the wave propagator", ALTERNATIVE)
         self.elements = self.system.elements
         self.region = self.system.region
@@ -151,6 +186,10 @@ class WavePropagator:
             raise ValueError("max_sine and transport_tolerance must lie in (0, 1)")
         self.max_sine, self.transport_tolerance = max_sine, transport_tolerance
         self._key, self._legs, self._path = None, (), self.elements
+        # One object per surface (a Stop makes its plane anew), told by its id.
+        self._surfaces = tuple(e.surface for e in self.elements)
+        self._faces, self._weights = (), ()
+        self._within = None
 
     @guarded
     def __repr__(self):
@@ -168,9 +207,21 @@ class WavePropagator:
     def __call__(self, light):
         """The Solution for ``light``, a sampled field or a PlaneSpectrum."""
         source = check_incident(self._incident(light), self.region)
+        if self.region is None and self.elements:
+            # Stops alone name no medium: theirs is the light's own.
+            if self._within is None or self._within.region != source.region:
+                self._within = WavePropagator(
+                    OpticalSystem(*self.system.elements, medium=source.region),
+                    transmission=self.transmission,
+                    max_sine=self.max_sine,
+                    transport_tolerance=self.transport_tolerance,
+                )
+            return self._within(source)
         legs = self._prepare(source)
         spectra, reports = [source], []
-        for element, (incident, outgoing) in zip(self._path, legs):
+        for element, face, weights, (incident, outgoing) in zip(
+            self._path, self._faces, self._weights, legs
+        ):
             current = spectra[-1]
             distance = float(
                 (incident.plane.frame.origin - current.plane.origin)
@@ -182,16 +233,24 @@ class WavePropagator:
                 # or finite-chart reconstruction of an already known solution.
                 spectra.append(current.relabeled(element.outgoing))
                 continue
-            if element.branch == "transmitted":
-                response = self.transmission.transmit(current, element, incident)
-                trace = response.field
+            if isinstance(element, Stop):
+                response = through_hole(current, incident)
+            elif element.branch == "transmitted":
+                response = self.transmission.transmit(current, face, incident)
             else:
-                response = self.transmission.reflect(current, element, incident)
-                trace = turned_trace(response.field, outgoing)
-            spectra.append(outgoing.radiate(trace))
-            report = response.report
+                response = self.transmission.reflect(current, face, incident)
+            trace, within, report = response.field, 1.0, response.report
+            if weights is not None:
+                within, share = weights, cut_share(trace, incident.grid, weights)
+                if is_dataclass(report) and hasattr(report, "cut_relative_amplitude"):
+                    report = replace(report, cut_relative_amplitude=share)
+            if element.branch != "transmitted":
+                trace = turned_trace(trace, outgoing)
+                within = within if weights is None else weights[::-1]
+            kept = trace if weights is None else cut(trace, within)
+            spectra.append(outgoing.radiate(kept))
             if is_dataclass(report) and hasattr(report, "radiated_power_fraction"):
-                fraction = radiated_fraction(trace, spectra[-1], outgoing)
+                fraction = radiated_fraction(trace, spectra[-1], outgoing, within)
                 report = replace(report, radiated_power_fraction=fraction)
             reports.append(report)
         return Solution(tuple(spectra), self._path, tuple(reports), legs)
@@ -220,9 +279,11 @@ class WavePropagator:
         axis = bd.asarray(source.plane.normal)
         sense, height = 1, -bd.inf
         found, elements = {}, []
-        for index, element in enumerate(self.elements, 1):
+        for index, (element, surface) in enumerate(
+            zip(self.elements, self._surfaces), 1
+        ):
             best = None
-            for view in views(element.surface):
+            for view in views(surface):
                 if sense * float(view.frame.normal @ axis) <= 0:
                     continue
                 vertex = view.points(bd.zeros((1, 2)))[0]
@@ -237,8 +298,8 @@ class WavePropagator:
                     "before it: the path is out of order"
                 )
             height, view = best
-            key = _view_key(element.surface, view)
-            elements.append(replace(element, surface=found.setdefault(key, view)))
+            key = _view_key(surface, view)
+            elements.append(view_of(element, found.setdefault(key, view)))
             if element.branch != "transmitted":
                 sense, height = -sense, -height
         return tuple(elements)
@@ -262,9 +323,9 @@ class WavePropagator:
         options = dict(max_sine=self.max_sine, tolerance=self.transport_tolerance)
         known, transports = {}, {}
 
-        def transport(lattice, given, view, region):
+        def transport(lattice, given, view, edge, region):
             # A path that meets a surface again from the same side shares it.
-            key = _view_key(given, view)
+            key = (*_view_key(given, view), edge)
             view = known.setdefault(key, view)
             key += (region.name, (lattice.v + 0.0).tobytes())
             if key not in transports:
@@ -274,23 +335,32 @@ class WavePropagator:
                 )
             return transports[key]
 
-        given = [e.surface for e in self.elements]
-        for surface, element in zip(given, elements):
-            known[_view_key(surface, element.surface)] = element.surface
-        legs = []
-        for surface, element, lattice in zip(given, elements, lattices):
-            incident = transport(lattice, surface, element.surface, element.incident)
-            view = element.surface
+        legs, faces, weights = [], [], []
+        for given, element, lattice in zip(self._surfaces, elements, lattices):
+            view, edge, face = element.surface, element.aperture, element
+            if edge is not None and not isinstance(element, Stop):
+                view = ContinuedFace(view, edge, wavelength)
+            incident = transport(lattice, given, view, edge, element.incident)
+            if not isinstance(element, Stop):
+                face = replace(element, surface=incident.surface)
+            view = incident.surface
+            weights.append(None if edge is None else disc_weights(lattice, edge))
             if element.branch != "transmitted":
                 # The light leaves on the side it came from: the surface's reverse.
                 view, lattice = view.reversed(), turned_grid(lattice)
-            outgoing = transport(lattice, surface, view, element.outgoing)
+            outgoing = transport(lattice, given, view, edge, element.outgoing)
+            faces.append(face)
             legs.append((incident, outgoing))
-        for (_, left), (right, _) in zip(legs, legs[1:]):
+        for k, ((_, left), (right, _)) in enumerate(zip(legs, legs[1:])):
             depth = (right.grid.points - left.grid.points) @ left.plane.frame.normal
+            # Faces need be in order only where both exist.
+            edges = [e.aperture for e in elements[k : k + 2] if e.aperture is not None]
+            if edges:
+                depth = depth[bd.linalg.norm(left.xy, axis=-1) < min(edges)]
             if bd.any(depth <= 0):
                 raise ValueError(
                     "successive surface charts intersect or are out of order"
                 )
+        self._faces, self._weights = tuple(faces), tuple(weights)
         self._key, self._legs, self._path = key, tuple(legs), elements
         return self._legs

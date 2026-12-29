@@ -177,6 +177,10 @@ class TransmissionReport:
     transport_ranks: tuple[int, ...]
     # Power the outgoing spectrum holds over the flux of the surface trace.
     radiated_power_fraction: float | None = None
+    # Share of the surface field beyond the edge of the face, or outside the hole.
+    cut_relative_amplitude: float = 0.0
+    # Share of the computed surface field removed where no light arrives.
+    unlit_removed_relative_amplitude: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -197,6 +201,56 @@ def _indices(interface, branches):
     return interface.incident.material.n, None if far is None else far.material.n
 
 
+def _spread(values, reach):
+    """The largest of ``values`` (v, u) within ``reach`` samples along each axis."""
+    for axis in (0, 1):
+        count = values.shape[axis]
+        # Windows of 1, 3, 7, ... samples; a longer step would skip the rim.
+        covered = 0
+        while covered < min(reach, count - 1):
+            step = min(covered + 1, reach - covered, count - 1)
+            padded = bd.zeros(
+                tuple(n + 2 * step * (a == axis) for a, n in enumerate(values.shape))
+            )
+            inner = [slice(None)] * 2
+            inner[axis] = slice(step, step + count)
+            padded[tuple(inner)] = values
+            for start in (0, 2 * step):
+                inner[axis] = slice(start, start + count)
+                values = bd.maximum(values, padded[tuple(inner)])
+            covered += step
+    return values
+
+
+# The most a boundary raises the field, with a margin: |t_p| <= 2 n1 / n2.
+_LARGEST_GAIN = 4.0
+
+
+def _unlit_removed(out, wave, transport):
+    """``out`` held to what the incident field near each point can give, in place.
+
+    The partial waves of the interpolation nodes light the whole chart and
+    cancel where the light does not go, but only while the response is smooth
+    in direction. Where a steep, unlit part of the face passes the critical
+    angle for some nodes they leave false light, orders above the incident
+    field. The outgoing E is limited there to _LARGEST_GAIN times the largest
+    incident transverse E within a wavelength, which holds a null of
+    interfering waves. Returns the share of amplitude removed.
+    """
+    shape = transport.plane.shape
+    wavelength = 2 * bd.pi / transport.k
+    reach = int(bd.ceil(wavelength / min(transport.plane.spacing)))
+    limit = bd.linalg.norm(wave, axis=-1).reshape(shape)
+    limit = _LARGEST_GAIN * _spread(limit, reach).ravel()
+    size = bd.linalg.norm(out[:, :3], axis=-1)
+    scale = bd.minimum(limit / bd.maximum(size, 1e-300), 1.0)
+    weights = transport.grid.weights.ravel()
+    total = float(bd.sum(weights * size**2))
+    removed = float(bd.sum(weights * (size * (1 - scale)) ** 2))
+    out *= scale[:, None]
+    return float(np.sqrt(removed / max(total, 1e-300)))
+
+
 REFLECTED = ("reflected", "mirror")
 
 
@@ -205,7 +259,8 @@ class SpectralFresnel:
 
     Inputs are forward propagating PlaneSpectra on the incident transport grid.
     `angular_limit` bounds each local transverse direction coordinate; `cutoff`
-    is relative modal amplitude. Removed modal L2 is always reported. The exit
+    is relative modal amplitude. Removed modal L2 is always reported, and so is
+    the false light the interpolation leaves where none arrives, which is removed. The exit
     interpolation uses a fine central patch and coarser outer patches. Plans
     are cached for fixed geometry/material/wavelength and modal support.
 
@@ -323,7 +378,9 @@ class SpectralFresnel:
             bd.linalg.norm(magnitude[~keep]) / max(bd.linalg.norm(magnitude), 1e-300)
         )
         out = bd.zeros((transport.size, 6), complex)
+        incident = bd.zeros((transport.size, 2), complex)
         ranks = []
+        unlit = 0.0
         if bd.any(keep):
             if bd.any(keep & ~transport.active.ravel()):
                 raise ValueError(
@@ -389,7 +446,7 @@ class SpectralFresnel:
                         wave = plan(
                             lattice.reshape(transport.plane.shape + (2,))
                         ).reshape(-1, 2)
-                        return _apply(
+                        response = _apply(
                             direction,
                             normals,
                             n1,
@@ -398,6 +455,7 @@ class SpectralFresnel:
                             interface.branch,
                             self.coefficients,
                         )
+                        return response, wave
 
                     # Nodes are independent; summing in node order keeps the
                     # result identical to a serial loop.
@@ -406,10 +464,12 @@ class SpectralFresnel:
                     batch = 2 * self.threads
                     with ThreadPoolExecutor(self.threads) as pool:
                         for start in range(0, len(indices), batch):
-                            for contribution in pool.map(
+                            for contribution, wave in pool.map(
                                 node, indices[start : start + batch]
                             ):
                                 out += contribution
+                                incident += wave
+            unlit = _unlit_removed(out, incident, transport)
         shape = transport.grid.shape + (3,)
         field = ElectromagneticField(
             ElectricField(
@@ -418,7 +478,13 @@ class SpectralFresnel:
             (out[:, 3:] @ basis.T).reshape(shape) / Z0,
         )
         return Transmission(
-            field, TransmissionReport(int(keep.sum()), omitted, tuple(ranks))
+            field,
+            TransmissionReport(
+                int(keep.sum()),
+                omitted,
+                tuple(ranks),
+                unlit_removed_relative_amplitude=unlit,
+            ),
         )
 
 
@@ -434,6 +500,8 @@ class LocalTransmissionReport:
     dark_samples: int
     discarded_surface_relative_amplitude: float
     radiated_power_fraction: float | None = None
+    # Share of the surface field beyond the edge of the face, or outside the hole.
+    cut_relative_amplitude: float = 0.0
 
 
 class LocalFresnel:
@@ -555,11 +623,17 @@ class LocalFresnel:
                 f"longitudinal amplitude={projection:.3g}; use the spectral treatment"
             )
         cosine = bd.sum(direction * transport.grid.normals, axis=-1)
-        if bd.any(lit & (cosine <= 1e-10)):
+        # Faint light an edge diffracts may graze the next face: it is dropped
+        # with the dark samples. More than that has no single forward direction.
+        grazing = lit & (cosine <= 1e-10)
+        unsupported = float(bd.sqrt(weights[grazing].sum() / total))
+        if unsupported > 0.01 * self.validity_tolerance:
             raise ValueError(
                 "local Fresnel requires forward, non-grazing incidence on the surface; "
-                f"unsupported relative amplitude={bd.sqrt(weights[cosine <= 1e-10].sum() / total):.3g}"
+                f"unsupported relative amplitude={unsupported:.3g}"
             )
+        lit = lit & ~grazing
+        direction[grazing] = transport.plane.frame.normal
         s, pi, po, do, a_s, a_p, n_o = interaction_basis(
             direction,
             transport.grid.normals,

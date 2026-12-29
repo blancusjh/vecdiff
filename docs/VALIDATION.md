@@ -182,6 +182,39 @@ levels off on the path through a focus. On a paraboloidal mirror the field in
 the focal plane differs from the eikonal method's by 1.5, 0.76 and 0.38 %
 (spectral, R = 40, 80, 160 λ), halving as the size doubles.
 
+Removing the false light that interpolation leaves on unlit parts of a face
+lowered the error against independent references: a ball of 20 λ crossed with
+26 nodes, against Debye term 1, from 0.27 to 0.014 %; an even-asphere lens
+with one internal reflection, against the Maxwell solution of surfaces of
+revolution, to 0.42, 0.070 and 0.072 % at R = 10, 20, 40 λ (12 nodes,
+`max_sine` 0.98, `angular_limit` 0.7), from 0.27 % at 20 λ. The error that
+remains there does not fall with size from 20 to 40 λ; its cause is open.
+
+### Edges and stops
+
+`general/tests/test_wave_edges.py` compares the light a cut face sends out with
+the surface integral of the same currents over the disc, summed on a polar
+rule without lattice or Fourier transform. Uniform light, so the edge is fully
+lit:
+
+| Case | Error of E |
+|---|---|
+| Stop of radius 6 λ, 12 λ behind it | 0.41 % |
+| Plane face into glass, same edge | 0.30 % |
+| Refraction, sphere of 20 λ, edge 8 λ | 0.42 % |
+| Reflection, same face, spacing 0.25 λ | 1.5 % |
+
+Against the eikonal method, a cap cut at 0.35 R under a beam of waist 0.35 R
+differs by 2.9 and 1.1 % near the axis (R = 20, 40 λ).
+
+This checks the diffraction of the cut, not Kirchhoff's assumption. Against a
+Maxwell solution of a closed even-asphere lens with a rim (R = 10 λ, rim 0.4 R;
+paths with zero and two internal reflections, plus the light beside the lens),
+the sum differs by 0.26 % where the light at the rim is 8e-4 of its peak, and
+by 12 % where it is 0.17: light that meets the cylindrical side of the lens is
+in no path. The eikonal route differs by 16 % in a like case at R = 8 λ, where
+wave transport differs by 14 %. That comparison is not part of the tests.
+
 ### Focal regression
 
 ```sh

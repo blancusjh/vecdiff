@@ -20,10 +20,8 @@ def test_al1225_dimensions_dispersion_and_paraxial_focus():
     assert_allclose(efl, 0.025, rtol=5e-5)
     assert_allclose(efl - 0.004 / n, 0.0224, atol=0.00005)
     assert front.surface.height(np.array([0.00625, 0])) < 0.004
-    # The finite faces stay finite: wave transport, which has no edges, refuses
-    # them; the method bounds each encounter at its edge.
-    with pytest.raises(ValueError, match="finite material edges"):
-        optics.alternatives.WavePropagator(system)
+    # Both routes bound each encounter at the edge of its finite face.
+    optics.alternatives.WavePropagator(system)
     optics.propagation.Propagator(system)
 
 

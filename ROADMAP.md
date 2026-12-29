@@ -20,5 +20,5 @@ for the evidence and limits of the current implementation.
   beyond the current dense BEM capacity.
 - [ ] Evaluate the feasibility of the physical-size AL1225 lens after establishing
   resource requirements and validation at smaller scales.
-- [ ] Investigate finite edges, stops and returning branches as extensions of the
-  forward model, with independent validation before claiming support.
+- [ ] Investigate the light that meets the side of a lens or scatters from its
+  rim, which no path of either route holds.
