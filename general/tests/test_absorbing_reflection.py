@@ -143,10 +143,11 @@ def test_vanishing_absorption_reproduces_the_dielectric_reflection(n_i, n_t, deg
     class Rays:
         cos_incident = bd.asarray([np.cos(np.radians(degrees))])
 
-    lossless = np.array(fresnel(Rays, n_i, n_t, "reflected"))[:, 0]
+    lossless = np.array([host(r) for r in fresnel(Rays, n_i, n_t, "reflected")])[:, 0]
     gaps = []
     for kappa in (1e-3, 1e-5, 1e-7, 1e-9):
-        lossy = np.array(fresnel(Rays, n_i, complex(n_t, kappa), "reflected"))[:, 0]
+        lossy = fresnel(Rays, n_i, complex(n_t, kappa), "reflected")
+        lossy = np.array([host(r) for r in lossy])[:, 0]
         gaps.append(np.abs(lossy - lossless).max())
     assert all(b < 0.02 * a for a, b in zip(gaps, gaps[1:]))
     assert gaps[-1] < 1e-7

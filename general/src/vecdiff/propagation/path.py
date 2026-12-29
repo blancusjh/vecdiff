@@ -67,9 +67,10 @@ def entry(view, point, direction):
     and the unit normal there (global); NaN where it does not."""
     from vecdiff.transport.rays import InterfaceMap
 
-    frame = view.frame
-    p = bd.asarray((point - frame.origin) @ frame.basis)[None]
-    s = bd.asarray(direction @ frame.basis)[None]
+    # The axis ray is traced on the host; only the surface is on the device.
+    origin, basis = to_numpy(view.frame.origin), to_numpy(view.frame.basis)
+    p = bd.asarray((point - origin) @ basis)[None]
+    s = bd.asarray(direction @ basis)[None]
     if float(s[0, 2]) <= 1e-12:
         return np.nan, None
     if isinstance(view, ImplicitSurface):
@@ -88,7 +89,7 @@ def entry(view, point, direction):
         slope = to_numpy(view.gradient(bd.asarray(q[None, :2])))[0]
         normal = np.r_[-slope, 1.0]
     normal = normal / np.linalg.norm(normal)
-    return leg, to_numpy(frame.basis) @ normal
+    return leg, basis @ normal
 
 
 def onward(element, direction, normal):

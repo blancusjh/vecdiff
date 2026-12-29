@@ -29,7 +29,8 @@ def lattice(count=32, step=0.3):
 def sampled(region=None):
     grid = lattice()
     values = np.zeros(grid.shape + (2,), complex)
-    values[..., 0] = np.exp(-(grid.points[..., 0] ** 2 + grid.points[..., 1] ** 2) / 4)
+    x, y, _ = np.moveaxis(o.backend.to_numpy(grid.points), -1, 0)
+    values[..., 0] = np.exp(-(x**2 + y**2) / 4)
     return F.TransverseElectricField(grid, 1.0, values)
 
 

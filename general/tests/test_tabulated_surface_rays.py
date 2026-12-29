@@ -14,6 +14,14 @@ import vecdiff as vd
 from scipy.interpolate import make_interp_spline
 
 MM = 1e-4
+host = vd.backend.to_numpy
+
+
+def on_host(spline):
+    """SciPy's splines read NumPy arrays; the library may hand them device ones."""
+    return lambda r: spline(host(r))
+
+
 VERTICES = (0.0, 15.0, 25.0, 35.0)
 INDICES = (1.0, 1.517122, 1.670591, 1.851280, 1.0)
 CURVATURES = (0.025478, 0.001985, 0.017027, -0.013144)  # the table's O_k, 1/mm
@@ -39,12 +47,14 @@ def lens():
         oval = vd.surfaces.CartesianOval.from_conjugates(
             INDICES[k], d[k] - vertex, INDICES[k + 1], d[k + 1] - vertex
         )
-        slope = make_interp_spline(r * MM, oval.gradient(np.c_[r, 0 * r])[:, 0], k=5)
+        slope = make_interp_spline(
+            r * MM, host(oval.gradient(np.c_[r, 0 * r]))[:, 0], k=5
+        )
         face = vd.surfaces.AxisymmetricSurface(
-            make_interp_spline(r * MM, oval.design.sag(r) * MM, k=5),
-            slope,
+            on_host(make_interp_spline(r * MM, host(oval.design.sag(r)) * MM, k=5)),
+            on_host(slope),
             vd.geometry.Frame([0, 0, vertex * MM]),
-            slope.derivative(),
+            on_host(slope.derivative()),
         )
         elements.append(vd.system.Refraction(face, media[k], media[k + 1]))
     return vd.system.OpticalSystem(*elements), d[-1] * MM
@@ -70,12 +80,12 @@ def test_point_source_is_imaged_at_the_conjugate_of_the_aplanatic_lens():
     assert all(np.isfinite(report.newton_residual) for report in solution.reports)
     z = image + np.linspace(-40e-6, 40e-6, 41)
     axis = solution.field(vd.sampling.PointGrid(np.c_[0 * z, 0 * z, z]))
-    brightest = z[np.argmax(np.sum(np.abs(axis.electric.values) ** 2, axis=-1))]
+    brightest = z[np.argmax(np.sum(np.abs(host(axis.electric.values)) ** 2, axis=-1))]
     assert abs(brightest - image) < 2.1e-6
 
     w = 4e-6
     focal = solution.field(z=image, window=(-w, w, -w, w), shape=(81, 81))
-    peak = np.abs(focal.electric.values).max(axis=(0, 1))
+    peak = np.abs(host(focal.electric.values)).max(axis=(0, 1))
     # The ideal aplanatic lens of this aperture gives 6.2e-3 and 0.1205: the
     # four uncoated faces pass p better than s, which nearly cancels the
     # cross-polarized field (a ray sum with their Fresnel coefficients gives

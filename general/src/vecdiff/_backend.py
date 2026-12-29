@@ -293,6 +293,12 @@ def jv(order, x):
     return _kernels["jn"](order, x)
 
 
+def _is_own(value):
+    """True for objects of vecdiff itself and of its vecdiff_* companions."""
+    package = type(value).__module__.split(".")[0]
+    return package == "vecdiff" or package.startswith("vecdiff_")
+
+
 def _convert(value, array):
     """Copy of a vecdiff object, list or tuple with every array passed through `array`.
 
@@ -311,7 +317,7 @@ def _convert(value, array):
     ):
         return array(value)
 
-    if type(value).__module__.startswith("vecdiff_") and hasattr(value, "__dict__"):
+    if _is_own(value) and hasattr(value, "__dict__"):
         state = vars(value)
         converted = {key: _convert(item, array) for key, item in state.items()}
         if all(converted[key] is state[key] for key in state):

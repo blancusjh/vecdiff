@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 import vecdiff as o
 from numpy.testing import assert_allclose
+from vecdiff._backend import on_cpu
 from vecdiff.fields import (
     ElectricField,
     PlaneSpectrum,
@@ -31,6 +32,7 @@ def _centered(g, inverse=False):
     return np.fft.fftshift(transform(shifted, axes=(0, 1)), axes=(0, 1))
 
 
+@on_cpu
 def _reference(field, region, direction, evanescent, rtol):
     grid = field.grid
     nx, ny = len(grid.u), len(grid.v)
@@ -70,6 +72,7 @@ def _reference(field, region, direction, evanescent, rtol):
     return PlaneSpectrum(grid, expansion, roundoff_rms, evanescent_rms)
 
 
+@on_cpu
 def _reference_propagation(spectrum, distance):
     expansion = spectrum.expansion
     occupied = np.any(expansion.amplitudes != 0, axis=-1)
@@ -97,7 +100,8 @@ def _plane(nu, nv):
 
 def _transverse(grid, seed=3):
     rng = np.random.default_rng(seed)
-    U, V = np.meshgrid(grid.u - grid.u.mean(), grid.v - grid.v.mean())
+    u, v = o.backend.to_numpy(grid.u), o.backend.to_numpy(grid.v)
+    U, V = np.meshgrid(u - u.mean(), v - v.mean())
     envelope = np.exp(-(U**2 + V**2) / 0.8**2) * np.exp(2.1j * U - 0.7j * V)
     noise = rng.normal(size=grid.shape + (2,)) + 1j * rng.normal(size=grid.shape + (2,))
     values = envelope[..., None] * np.array([1.0, 0.4j]) + 0.05 * noise
@@ -118,7 +122,7 @@ def test_trusted_path_matches_the_validating_one(shape, evanescent, direction, k
         # A complete E of a few lattice modes, transverse to roundoff once
         # the FFT's roundoff bins are dropped.
         sparse = (
-            _transverse(grid).values
+            o.backend.to_numpy(_transverse(grid).values)
             * (np.random.default_rng(5).random(grid.shape) < 0.05)[..., None]
         )
         field = angular_spectrum(
@@ -139,7 +143,11 @@ def test_trusted_path_matches_the_validating_one(shape, evanescent, direction, k
     else:
         assert np.any(occupied & decaying)
     scale = np.abs(b.amplitudes).max()
-    assert_allclose(a.wavevectors, b.wavevectors, rtol=1e-15, atol=0)
+    # The reference is NumPy's; the GPU's square roots and products round
+    # differently, by a few units in the last place of the largest component.
+    ulps = 0 if o.backend.get_backend() == "CPU" else 8 * np.finfo(float).eps
+    atol = ulps * float(np.abs(b.wavevectors).max())
+    assert_allclose(a.wavevectors, b.wavevectors, rtol=1e-15, atol=atol)
     assert_allclose(a.amplitudes, b.amplitudes, rtol=0, atol=1e-14 * scale)
     assert np.array_equal(a.amplitudes != 0, b.amplitudes != 0)
     assert np.array_equal(a.origin, b.origin)
@@ -161,7 +169,8 @@ def test_trusted_path_matches_the_validating_one(shape, evanescent, direction, k
         actual.evanescent_removed_rms,
     )
     for array in (a.wavevectors, a.amplitudes, a.origin):
-        assert not array.flags.writeable
+        # CuPy arrays carry no writeable flag.
+        assert not getattr(array.flags, "writeable", False)
     distance = direction * 0.3 * WAVELENGTH
     E, H = _reference_propagation(expected, distance)
     size = np.abs(E).max()
@@ -189,7 +198,7 @@ def test_magnetic_field_is_formed_once_when_read_and_survives_copies():
     field = spectrum.propagate(0.2)
     assert isinstance(field, o.fields.ElectromagneticField)
     H = field.magnetic
-    assert field.magnetic is H and not H.flags.writeable
+    assert field.magnetic is H and not getattr(H.flags, "writeable", False)
     expected = _reference_propagation(spectrum, 0.2)[1]
     assert_allclose(H, expected, rtol=0, atol=1e-13 * np.abs(expected).max())
     fresh = spectrum.propagate(0.2)

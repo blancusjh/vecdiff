@@ -63,7 +63,7 @@ def main(scale=1.0):
         region=air,
     )
     x, line = focal_line(airy, 4.0, int(801 * scale) // 2 * 2 + 1)
-    intensity = vd.observables.irradiance(line, [0, 0, 1])
+    intensity = vd.backend.to_numpy(vd.observables.irradiance(line, [0, 0, 1]))
     centre = len(x) // 2
     first = centre + np.argmax(np.diff(intensity[centre:]) > 0)
     # Expect 0.61 / NA = 3.05 wavelengths (scalar Airy; the vector focus at

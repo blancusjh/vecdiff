@@ -70,6 +70,19 @@ def test_cpu_results_are_reference_for_the_gpu_tests():
     assert_allclose(focused().evaluate(points).electric.values, first, rtol=0, atol=0)
 
 
+def test_host_copies_reach_the_arrays_inside_vecdiff_objects():
+    """Host-side solvers and plots depend on it; checked without a GPU."""
+    from vecdiff._backend import _convert
+
+    beam = focused()
+    grid = o.sampling.PointGrid([[0.0, 0.0, 1.0]])
+    seen = []
+    copy = _convert((beam, grid, "x"), lambda a: seen.append(a) or a.copy())
+    assert seen and copy[2] == "x"
+    assert type(copy[0]) is type(beam) and type(copy[1]) is type(grid)
+    assert copy[1] is not grid and copy[1].points is not grid.points
+
+
 @gpu
 def test_gpu_beam_spectrum_and_fft_match_the_cpu(on_gpu):
     rng = np.random.default_rng(1)
@@ -80,7 +93,7 @@ def test_gpu_beam_spectrum_and_fft_match_the_cpu(on_gpu):
     cpu_fft = o.fourier.FFT2(lattice)
     backend.set_backend("CUDA")
     gpu_beam = focused().evaluate(o.sampling.PointGrid(raw))
-    assert backend.bd.__repr__().endswith("cupy>")
+    assert backend.bd.__repr__().endswith("CUDA backend)")
     assert not isinstance(gpu_beam.electric.values, np.ndarray)
     assert_allclose(
         backend.to_numpy(gpu_beam.electric.values),

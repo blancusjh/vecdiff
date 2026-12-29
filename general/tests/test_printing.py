@@ -156,7 +156,7 @@ def build_zoo():
     )
     field = solution.field(points)
     coarse = lattice(11, 0.7)
-    gauss = np.exp(-np.sum(coarse.points[..., :2] ** 2, -1) / 9)
+    gauss = np.exp(-np.sum(o.backend.to_numpy(coarse.points)[..., :2] ** 2, -1) / 9)
     transverse = F.TransverseElectricField(coarse, 1.0, gauss[..., None] * [1, 0])
     spectrum = F.angular_spectrum(transverse, AIR)
     wave = F.PlaneBeam(

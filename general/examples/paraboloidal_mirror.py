@@ -38,7 +38,7 @@ def main():
     print(f"carried in {perf_counter() - start:.1f} s")
 
     # The paraboloid is stigmatic: every carried ray passes the focus.
-    points, directions = solution.legs[-1].footprint()
+    points, directions = map(vd.backend.to_numpy, solution.legs[-1].footprint())
     focus = np.array([0, 0, -focal_length])
     offset = focus - points
     miss = offset - np.sum(offset * directions, -1)[:, None] * directions
