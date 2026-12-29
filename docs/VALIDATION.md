@@ -187,11 +187,16 @@ of the light. Error of E over a disc 2 R behind the lens, range over R = 10,
 
 | Amplitude at the rim, of the peak | Eikonal, no edge | Eikonal | Spectral |
 |---|---|---|---|
-| 0.3 % | 0.5 to 0.6 % | 0.4 to 0.6 % | 0.5 to 1.1 % |
-| 1.8 % | 2.1 to 3.2 % | 1.4 to 2.1 % | 1.2 to 2.3 % |
+| 0.3 % | 0.5 to 0.6 % | 0.4 to 0.6 % | 0.4 to 0.5 % |
+| 1.8 % | 2.1 to 3.2 % | 1.4 to 2.1 % | 1.2 to 2.0 % |
 | 24 % | 32 to 39 % | 11 to 21 % | 9 to 20 % |
 
-The spectral column was run with the edges of pull request 29. An edge in the
+The spectral column was run with the edges of pull request 29, on a lattice
+spaced 0.33 λ0. A spacing of 0.42 λ0 is too coarse at R = 10 λ0: it gives 1.1 %
+instead of 0.4 % at the dimmest rim, and `omitted_modal_l2` in the report shows
+it (0.019, against 0.0013 at 0.36 λ0).
+
+An edge in the
 path removes 35 to 70 % of the error when the rim is brightly lit, but
 what is left is large, falls slowly with size and is similar in both
 routes: most of it belongs to the model, in which an edge scatters nothing and light

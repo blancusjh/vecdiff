@@ -357,7 +357,7 @@ def compare_edges(
                 solutions[route] = vd.propagation.Propagator(edged)(light)
             else:
                 solutions[route] = vd.alternatives.WavePropagator(edged)(
-                    sampled(light, lattice(R, 1.6, 0.42))
+                    sampled(light, lattice(R, 1.6, 0.33))
                 )
         except ValueError as refusal:
             refused[route] = str(refusal)
